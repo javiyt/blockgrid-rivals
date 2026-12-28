@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tema mínimo sin ActionBar; el tema Material 3 real lo aplica Compose. -->
+<resources>
+    <style name="Theme.BlockGridRivals" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
