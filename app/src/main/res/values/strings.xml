@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Application title in the current single language (English). Multiple
+     localization will arrive in later tasks; for now a single string resource. -->
+<resources>
+    <string name="app_name">BlockGrid Rivals</string>
+    <string name="preparing_board">Preparing the board</string>
+</resources>
