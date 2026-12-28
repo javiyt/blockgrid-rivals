@@ -1,0 +1,31 @@
+name: Android CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build, test and lint
+        run: |
+          # local.properties (machine-local sdk.dir) must not apply on the runner;
+          # AGP resolves the SDK via ANDROID_HOME (preinstalled on ubuntu-latest).
+          rm -f local.properties
+          ./gradlew --no-daemon :engine:test :app:assembleDebug :app:lintDebug
