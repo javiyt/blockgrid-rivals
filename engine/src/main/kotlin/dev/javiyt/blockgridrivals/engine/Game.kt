@@ -19,14 +19,18 @@ package dev.javiyt.blockgridrivals.engine
  *    is zero the streak resets to 0 and `n` is added; if `L` is
  *    positive the streak increments and `n + 12 * L^2 + 4 * (streak - 1)`
  *    is added, in `Long` (docs/RULES.md).
- * 4. Consume the slot ([consume], T06) and advance the turn. The tray is
- *    replenished by [consume] itself when it empties, so the game is
- *    never lost when emptying the tray without trying the next one.
- *    Defeat is then evaluated over the remaining pieces: if no remaining
- *    piece fits in any of the 64 anchors, the game is lost even with
- *    free cells (point 3 of the sheet; docs/RULES.md step 4). This
- *    replenish-then-evaluate order is the documented reading of the
- *    rules: the next batch is always tried before declaring defeat.
+ * 4. Consume the slot and advance the turn, then evaluate the end of
+ *    the session, branching by [GameState.mode] (docs/RULES.md step 4):
+ *    in [GameMode.FREE] [consume] (T06) replenishes the tray from the
+ *    generator when it empties, so the game is never lost when emptying
+ *    the tray without trying the next one, and defeat is evaluated over
+ *    the remaining pieces: if no remaining piece fits in any of the 64
+ *    anchors, the game is lost even with free cells.
+ *    In [GameMode.CAMPAIGN] the batches are finite
+ *    ([consumeCampaign], T13): victory takes priority over any defeat,
+ *    then an empty tray loads the next batch, exhaustion of the batches
+ *    loses with [EndReason.OUT_OF_BATCHES] and a blockage loses with
+ *    [EndReason.BLOCKED] even with future batches.
  *
  * The visual data of the move ([MoveDelta]) travels separately from the
  * stable [GameState]: dialogs, animations and previews are never stored
@@ -34,14 +38,37 @@ package dev.javiyt.blockgridrivals.engine
  * global generators.
  */
 
-/** Game mode of the session. T07 covers Free mode only (docs/tasks/T07.md). */
-enum class GameMode { FREE }
+/**
+ * Game mode of the session: [FREE] (docs/tasks/T07.md) or [CAMPAIGN],
+ * the Adventure levels with finite batches and goals (docs/tasks/T13.md).
+ */
+enum class GameMode { FREE, CAMPAIGN }
 
 /**
- * Phase of the session. `WON` and `PAUSED` belong to later tasks: in
- * Free mode the only terminal phase is [LOST] (docs/RULES.md step 4).
+ * Phase of the session. Free mode only reaches [PLAYING] and [LOST];
+ * Adventure adds [WON] when the level goals are met. `PAUSED` belongs
+ * to later tasks (docs/RULES.md step 4).
  */
-enum class GamePhase { PLAYING, LOST }
+enum class GamePhase { PLAYING, WON, LOST }
+
+/**
+ * Exact reason a session ended (docs/tasks/T13.md, point 2: «Emit the
+ * exact end reason»). It is [EndReason.NONE] while the session is
+ * [GamePhase.PLAYING]; in Free mode a defeat reports [EndReason.BLOCKED].
+ */
+enum class EndReason {
+    /** The session is still playing (no end reason yet). */
+    NONE,
+
+    /** The level goals were met; victory takes priority over any defeat. */
+    VICTORY,
+
+    /** The finite batches are exhausted without a victory. */
+    OUT_OF_BATCHES,
+
+    /** No remaining piece fits in any anchor, even with future batches. */
+    BLOCKED,
+}
 
 /**
  * Stable state of a Free mode session (docs/ARCHITECTURE.md): the mode,
@@ -57,6 +84,19 @@ data class GameState(
     val turn: Long,
     val points: Long,
     val streak: Int,
+
+    /**
+     * Adventure progress (content identity, goals, batch index, lines,
+     * gems and remaining gem cells); `null` in Free mode
+     * (docs/ARCHITECTURE.md, docs/tasks/T13.md).
+     */
+    val campaign: CampaignProgress? = null,
+
+    /**
+     * Exact end reason of the session; [EndReason.NONE] while playing
+     * (docs/RULES.md step 4; docs/tasks/T13.md point 2).
+     */
+    val endReason: EndReason = EndReason.NONE,
 )
 
 /**
@@ -65,7 +105,11 @@ data class GameState(
  * stale or foreign attempt is rejected before any effect.
  */
 data class PlayAction(
-    /** Identity of the session: the seed with which it was created. */
+    /**
+     * Identity of the session: the seed with which it was created. In a
+     * campaign session it is the identity derived from the level and the
+     * content version ([campaignSessionId], docs/tasks/T13.md).
+     */
     val sessionId: Long,
 
     /** The turn the user saw when building the action. */
@@ -133,6 +177,24 @@ data class MoveDelta(
 
     /** True when the move ended the game with a defeat. */
     val defeated: Boolean,
+
+    /**
+     * Number of lines completed by this move (docs/RULES.md step 2);
+     * the campaign goals accumulate it (docs/tasks/T13.md point 2).
+     */
+    val completedLines: Int = 0,
+
+    /**
+     * Gems collected by this move from the cleared union; a gem in a
+     * cross counts once (docs/RULES.md step 2; T13 point 2).
+     */
+    val collectedGems: Int = 0,
+
+    /**
+     * Exact end reason after the move; [EndReason.NONE] when the
+     * session continues (docs/RULES.md step 4).
+     */
+    val endReason: EndReason = EndReason.NONE,
 )
 
 /**
@@ -213,17 +275,83 @@ fun play(state: GameState, action: PlayAction): PlayResult {
         pointsEarned = placedSize + 12L * lineCount * lineCount + 4L * (newStreak - 1)
     }
 
-    // Step 4: consume the slot (replenishing the tray if it empties) and
-    // evaluate defeat over the remaining pieces across the 64 anchors.
-    val consumed = consume(state.deal, action.slot)
-    val defeated = !anyRemainingPieceFits(resolution.board, consumed.tray)
+    // Step 4 (docs/RULES.md): consume the slot, advance the goals and
+    // evaluate the end. Victory takes priority over any defeat (T13).
+    val deal: DealState
+    val phase: GamePhase
+    val endReason: EndReason
+    val campaign: CampaignProgress?
+    val collectedGems: Int
+    val defeated: Boolean
+    when (state.mode) {
+        GameMode.FREE -> {
+            // Consume replenishes the tray from the generator when it
+            // empties and defeat is evaluated over the remaining pieces.
+            deal = consume(state.deal, action.slot)
+            defeated = !anyRemainingPieceFits(resolution.board, deal.tray)
+            phase = if (defeated) GamePhase.LOST else GamePhase.PLAYING
+            endReason = if (defeated) EndReason.BLOCKED else EndReason.NONE
+            campaign = null
+            collectedGems = 0
+        }
+
+        GameMode.CAMPAIGN -> {
+            val progress = checkNotNull(state.campaign) {
+                "a campaign session always carries its progress"
+            }
+            val consumed = consumeCampaign(state.deal, progress, action.slot)
+            deal = consumed.first
+            // Accumulate from the cleared union (docs/RULES.md step 2):
+            // each gem cell is collected once, intersections included.
+            val collected = resolution.clearedCells intersect progress.remainingGems
+            val updated = consumed.second.copy(
+                lines = progress.lines + lineCount,
+                gems = progress.gems + collected.size,
+                remainingGems = progress.remainingGems - collected,
+            )
+            campaign = updated
+            collectedGems = collected.size
+            val won = updated.lines >= updated.goalLines && updated.gems >= updated.goalGems
+            when {
+                // Victory first: it takes priority over any defeat.
+                won -> {
+                    phase = GamePhase.WON
+                    endReason = EndReason.VICTORY
+                    defeated = false
+                }
+
+                // Empty tray with no batches left: the finite deal is over.
+                deal.tray.isEmpty && updated.batchIndex >= updated.trays.size -> {
+                    phase = GamePhase.LOST
+                    endReason = EndReason.OUT_OF_BATCHES
+                    defeated = true
+                }
+
+                // No remaining piece fits in any of the 64 anchors, even
+                // with future batches (they load only when the tray empties).
+                !anyRemainingPieceFits(resolution.board, deal.tray) -> {
+                    phase = GamePhase.LOST
+                    endReason = EndReason.BLOCKED
+                    defeated = true
+                }
+
+                else -> {
+                    phase = GamePhase.PLAYING
+                    endReason = EndReason.NONE
+                    defeated = false
+                }
+            }
+        }
+    }
     val nextState = state.copy(
-        phase = if (defeated) GamePhase.LOST else state.phase,
+        phase = phase,
         board = resolution.board,
-        deal = consumed,
+        deal = deal,
         turn = state.turn + 1,
         points = state.points + pointsEarned,
         streak = newStreak,
+        campaign = campaign,
+        endReason = endReason,
     )
     val delta = MoveDelta(
         slot = action.slot,
@@ -234,6 +362,9 @@ fun play(state: GameState, action: PlayAction): PlayResult {
         pointsEarned = pointsEarned,
         newStreak = newStreak,
         defeated = defeated,
+        completedLines = lineCount,
+        collectedGems = collectedGems,
+        endReason = endReason,
     )
     return PlayResult.Accepted(nextState, delta)
 }
@@ -250,9 +381,9 @@ fun hasMove(state: GameState): Boolean =
 /**
  * Sweeps the 64 anchors for each non-null piece of [tray] over [board]
  * and reports whether any placement is accepted. Pure query shared by
- * [hasMove] and the defeat check of [play].
+ * [hasMove] and the defeat checks of [play] in both modes.
  */
-private fun anyRemainingPieceFits(board: Board, tray: Tray): Boolean {
+internal fun anyRemainingPieceFits(board: Board, tray: Tray): Boolean {
     val pieces = tray.pieces.filterNotNull()
     if (pieces.isEmpty()) return false
     return pieces.any { piece ->
