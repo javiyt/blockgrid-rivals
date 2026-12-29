@@ -1,7 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Application title in the current single language (English). Multiple
-     localization will arrive in later tasks; for now a single string resource. -->
+<!-- Application texts in the current single language (English), following
+     the T01 precedent. AGENTS.md asks application texts in Spanish; the
+     repo convention is English until a localization task decides
+     otherwise (pending decision noted in docs/ARCHITECTURE.md norms). -->
 <resources>
     <string name="app_name">BlockGrid Rivals</string>
-    <string name="preparing_board">Preparing the board</string>
+
+    <!-- Game screen (T08). -->
+    <string name="points_header">Points: %1$d</string>
+    <string name="turn_label">Turn: %1$d</string>
+    <string name="game_over">Game over</string>
+
+    <!-- Semantics for tests and accessibility (T08). -->
+    <string name="board_description">Game board, 8 by 8 cells</string>
+    <string name="tray_slot_description">Slot %1$s: %2$s</string>
+    <string name="slot_a">A</string>
+    <string name="slot_b">B</string>
+    <string name="slot_c">C</string>
+    <string name="slot_empty">empty</string>
 </resources>
