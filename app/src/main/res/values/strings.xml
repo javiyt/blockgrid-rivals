@@ -11,6 +11,19 @@
     <string name="turn_label">Turn: %1$d</string>
     <string name="game_over">Game over</string>
 
+    <!-- Game over panel (T09, point 3): result and restart. -->
+    <string name="final_score">Final score: %1$d</string>
+    <string name="another_game">Another game</string>
+
+    <!-- Why an invalid position was refused (T09, point 1): one text
+         per PlayRejection of the engine, in contractual order. -->
+    <string name="rejection_not_playing">This game is already finished.</string>
+    <string name="rejection_session_mismatch">That move belongs to another game.</string>
+    <string name="rejection_stale_turn">That move belongs to a previous turn.</string>
+    <string name="rejection_invalid_slot">That slot has no piece.</string>
+    <string name="rejection_out_of_bounds">The piece does not fit on the board.</string>
+    <string name="rejection_overlap">The piece overlaps occupied cells.</string>
+
     <!-- Semantics for tests and accessibility (T08). -->
     <string name="board_description">Game board, 8 by 8 cells</string>
     <string name="tray_slot_description">Slot %1$s: %2$s</string>
@@ -18,4 +31,13 @@
     <string name="slot_b">B</string>
     <string name="slot_c">C</string>
     <string name="slot_empty">empty</string>
+
+    <!-- Semantics for tests and accessibility (T09): occupancy per
+         cell, the marked anchor and the selected tray slot, so the
+         instrumented tests do not depend on colors. -->
+    <string name="cell_description">Cell %1$d, %2$d: %3$s</string>
+    <string name="cell_anchor_description">Anchor cell %1$d, %2$d: %3$s</string>
+    <string name="cell_occupied">occupied</string>
+    <string name="cell_empty">empty</string>
+    <string name="tray_slot_selected_description">Selected, slot %1$s: %2$s</string>
 </resources>
