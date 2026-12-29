@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.dp
 import dev.javiyt.blockgridrivals.R
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
+import dev.javiyt.blockgridrivals.engine.CampaignProgress
 import dev.javiyt.blockgridrivals.engine.Cell
+import dev.javiyt.blockgridrivals.engine.GameMode
 import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.Offset
@@ -102,9 +104,21 @@ private const val MINI_CELL_SIZE_DP = 12
  * anchor shown while the finger moves over the board. A drag is
  * cancelled (anchor `null`) on release, on interruption, on a second
  * pointer, on a size change or when the finger leaves the allowed area.
+ *
+ * The campaign continuation (docs/tasks/T16.md, point 2) is wired
+ * here: [onBackToMap] leaves the session for the chapter map and
+ * [onNextLevel] starts the successor of the won level. The successor
+ * is decided by the progress model ([CampaignProgressStore.nextLevelId]),
+ * never by the UI, so L24 (the last level) shows the campaign close
+ * instead of the next-level button (AC-2).
  */
 @Composable
-fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
+fun GameRoot(
+    viewModel: GameViewModel,
+    onBackToMap: () -> Unit = {},
+    onNextLevel: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val gameState by viewModel.state.collectAsState()
     var selectedSlot by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var selectedAnchorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
@@ -112,6 +126,14 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
     var dragAnchor by remember { mutableStateOf<Anchor?>(null) }
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
+
+    // The successor of the campaign level (T16, point 2): the model
+    // decides it, never the UI. `null` for the last level (L24 — the
+    // victory panel shows the campaign close, AC-2) and for sessions
+    // without a progress model.
+    val nextLevelId = viewModel.progressStore?.let { store ->
+        gameState.campaign?.let { campaign -> store.nextLevelId(campaign.levelId) }
+    }
 
     GameScreen(
         gameState = gameState,
@@ -189,12 +211,19 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
         onRestart = {
             // «Another game»: full reset with a new session identity
             // (T09, point 3). The transient view state is cleared too.
+            // In a campaign session «Another game» is the retry of the
+            // same level (T16, point 2): restart recreates it
+            // deterministically (docs/RULES.md «Restarting a level
+            // restores its batches and board»).
             selectedSlot = NO_SELECTION
             selectedAnchorPacked = NO_SELECTION
             rejection = null
             dragAnchor = null
             viewModel.restart()
         },
+        nextLevelId = nextLevelId,
+        onBackToMap = onBackToMap,
+        onNextLevel = onNextLevel,
         modifier = modifier,
     )
 }
@@ -222,6 +251,14 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * The preview (silhouette, validity and candidate lines) is computed
  * here from the pure engine queries [inspect] and [resolve]; it is
  * transient view data, never part of the stable state.
+ *
+ * The campaign session (docs/tasks/T16.md) adds [nextLevelId] and the
+ * continuation callbacks: the HUD shows the pending lines and gems of
+ * the goals plus the remaining batches (point 1), the gem cells of the
+ * level carry their own mark (point 1), and the end panel offers the
+ * result with retry, map and — on a victory with a successor — the next
+ * level; the last level (L24) shows the campaign close instead (point 2,
+ * AC-2). The Free session keeps its terminal panel untouched.
  */
 @Composable
 fun GameScreen(
@@ -236,6 +273,9 @@ fun GameScreen(
     onDragRelease: () -> Unit,
     onDragAbort: () -> Unit,
     onRestart: () -> Unit,
+    nextLevelId: String? = null,
+    onBackToMap: () -> Unit = {},
+    onNextLevel: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
@@ -284,6 +324,16 @@ fun GameScreen(
             gameState = gameState,
             modifier = Modifier.fillMaxWidth().testTag("points_header"),
         )
+        gameState.campaign?.let { campaign ->
+            // The campaign HUD (T16, point 1): pending lines and gems
+            // of the goals plus the remaining batches, straight from
+            // the engine state.
+            Spacer(Modifier.height(SECTION_GAP_DP.dp))
+            CampaignHud(
+                campaign = campaign,
+                modifier = Modifier.fillMaxWidth().testTag("campaign_hud"),
+            )
+        }
         Spacer(Modifier.height(SECTION_GAP_DP.dp))
         BoxWithConstraints(
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("board_area"),
@@ -319,24 +369,135 @@ fun GameScreen(
             )
         }
         if (gameState.phase == GamePhase.LOST) {
+            if (gameState.mode == GameMode.CAMPAIGN) {
+                // The campaign defeat (T16, point 2): the defeat
+                // explains itself and offers retry and map, never a
+                // next level — a defeat records nothing and opens
+                // nothing (AC-2: «On a defeat no tile is added»).
+                Spacer(Modifier.height(SECTION_GAP_DP.dp))
+                Text(
+                    text = stringResource(R.string.campaign_defeat_message),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("campaign_lost"),
+                )
+                Text(
+                    text = stringResource(R.string.final_score, gameState.points),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.testTag("final_score"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onRestart,
+                        modifier = Modifier.testTag("retry_level"),
+                    ) {
+                        Text(text = stringResource(R.string.retry_level))
+                    }
+                    Button(
+                        onClick = onBackToMap,
+                        modifier = Modifier.testTag("back_to_map"),
+                    ) {
+                        Text(text = stringResource(R.string.back_to_map))
+                    }
+                }
+            } else {
+                // The Free terminal panel stays untouched (T09):
+                // «game_over», the final score and «Another game».
+                Spacer(Modifier.height(SECTION_GAP_DP.dp))
+                Text(
+                    text = stringResource(R.string.game_over),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("game_over"),
+                )
+                Text(
+                    text = stringResource(R.string.final_score, gameState.points),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.testTag("final_score"),
+                )
+                Button(
+                    onClick = onRestart,
+                    modifier = Modifier.testTag("another_game"),
+                ) {
+                    Text(text = stringResource(R.string.another_game))
+                }
+            }
+        }
+        if (gameState.phase == GamePhase.WON && gameState.mode == GameMode.CAMPAIGN) {
+            // The campaign victory (T16, point 2): the result, retry
+            // and map, plus the next level when the model reports a
+            // successor; the last level (L24) shows the campaign close
+            // instead (AC-2: «L24 does not point to L25»). A victory is
+            // recorded by the ViewModel before the panel appears, so
+            // the panel never decides what unlocks (T15).
+            val target = nextLevelId
             Spacer(Modifier.height(SECTION_GAP_DP.dp))
             Text(
-                text = stringResource(R.string.game_over),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.testTag("game_over"),
+                text = stringResource(R.string.campaign_victory_message),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.testTag("campaign_won"),
             )
             Text(
                 text = stringResource(R.string.final_score, gameState.points),
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.testTag("final_score"),
             )
-            Button(
-                onClick = onRestart,
-                modifier = Modifier.testTag("another_game"),
-            ) {
-                Text(text = stringResource(R.string.another_game))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRestart,
+                    modifier = Modifier.testTag("retry_level"),
+                ) {
+                    Text(text = stringResource(R.string.retry_level))
+                }
+                Button(
+                    onClick = onBackToMap,
+                    modifier = Modifier.testTag("back_to_map"),
+                ) {
+                    Text(text = stringResource(R.string.back_to_map))
+                }
+                if (target != null) {
+                    Button(
+                        onClick = { onNextLevel(target) },
+                        modifier = Modifier.testTag("next_level"),
+                    ) {
+                        Text(text = stringResource(R.string.next_level))
+                    }
+                } else {
+                    // The campaign close (AC-2): no successor exists.
+                    Text(
+                        text = stringResource(R.string.campaign_complete_message),
+                        modifier = Modifier.testTag("campaign_complete"),
+                    )
+                }
             }
         }
+    }
+}
+
+/**
+ * The campaign HUD (docs/tasks/T16.md, point 1): the pending lines and
+ * gems of the goals plus the remaining batches, straight from the
+ * engine state ([CampaignProgress] carries every counter, T13). The
+ * loaded batch counts while it has pieces: [CampaignProgress.batchIndex]
+ * advances only when the tray empties, so `trays.size - batchIndex` is
+ * the number of batches left including the loaded one.
+ */
+@Composable
+private fun CampaignHud(campaign: CampaignProgress, modifier: Modifier) {
+    val pendingLines = (campaign.goalLines - campaign.lines).coerceAtLeast(0)
+    val pendingGems = (campaign.goalGems - campaign.gems).coerceAtLeast(0)
+    val batchesLeft = campaign.trays.size - campaign.batchIndex
+    Column(modifier) {
+        Text(
+            text = stringResource(R.string.campaign_hud_lines, pendingLines),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = stringResource(R.string.campaign_hud_gems, pendingGems),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = stringResource(R.string.campaign_hud_batches, batchesLeft),
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -526,14 +687,21 @@ private fun BoardGrid(
                         markedAnchor.row == row && markedAnchor.column == column
                     val inSilhouette = preview?.silhouette?.contains(cell) == true
                     val inCandidateLine = preview?.candidateCells?.contains(cell) == true
+                    // The gem mark (T16, point 1): a gem cell of the
+                    // level keeps its own color and the word «gem» in
+                    // its description, so the tests never depend on
+                    // colors. A gem is occupied by construction (T13).
+                    val isGem = gameState.campaign?.remainingGems?.contains(cell) == true
                     // The error differs by shape and color (T10): an
                     // invalid silhouette is outlined in the error color,
                     // a valid one is filled; candidate lines use a third
                     // fill so the three states stay distinguishable.
+                    // The gem of the campaign adds its own fill (T16).
                     val color = when {
                         inSilhouette && preview?.valid == true -> MaterialTheme.colorScheme.tertiary
                         inSilhouette -> MaterialTheme.colorScheme.error
                         inCandidateLine -> MaterialTheme.colorScheme.secondaryContainer
+                        isGem -> MaterialTheme.colorScheme.tertiaryContainer
                         gameState.board.contains(cell) -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
@@ -555,8 +723,9 @@ private fun BoardGrid(
                     )
                     // Preview markers (T10): the validity on the anchor,
                     // the silhouette and the candidate lines per cell, so
-                    // the tests do not depend on colors.
-                    val parts = ArrayList<String>(3)
+                    // the tests do not depend on colors. The gem mark of
+                    // the campaign (T16) joins them.
+                    val parts = ArrayList<String>(4)
                     parts += stringResource(
                         if (isAnchor) {
                             R.string.cell_anchor_description
@@ -567,6 +736,9 @@ private fun BoardGrid(
                         column,
                         occupancy,
                     )
+                    if (isGem) {
+                        parts += stringResource(R.string.cell_gem)
+                    }
                     if (isAnchor && preview != null) {
                         parts += stringResource(
                             if (preview.valid) {

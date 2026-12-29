@@ -113,6 +113,29 @@ fun AppRoot(
 
         AppRoute.FreeGame, is AppRoute.CampaignGame -> GameRoot(
             viewModel = viewModel,
+            onBackToMap = {
+                // «Continue after each victory» (T16, point 2): the map
+                // button leaves the session for the chapter map; the
+                // progress recorded by the ViewModel is already visible
+                // there (T15).
+                route = AppRoute.ChapterMap
+            },
+            onNextLevel = { levelId ->
+                // The next level (T16, point 2): resolved from the
+                // loaded catalog and gated by the unlock guard of the
+                // model, exactly like the map (T15, point 3): the route
+                // changes only when the session actually started. A
+                // victory already recorded the unlock, so the successor
+                // of a won level is always startable here; the guard
+                // stays as defense in depth.
+                val campaign = (campaignResult as? CampaignLoadResult.Success)?.campaign
+                if (campaign != null) {
+                    val next = campaign.levels.firstOrNull { it.id == levelId }
+                    if (next != null && viewModel.startCampaign(next, campaign.version)) {
+                        route = AppRoute.CampaignGame(levelId)
+                    }
+                }
+            },
             modifier = modifier,
         )
     }
