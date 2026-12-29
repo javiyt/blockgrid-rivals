@@ -7,25 +7,26 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * Criterios de aceptación de docs/tareas/T06.md (issue #6):
+ * Acceptance criteria of docs/tasks/T06.md (issue #6):
  *
- * - AC-1: con semilla 0 los tres estados son 1013904223, 1196435762 y
- *   3519870697, con índices 2, 3 y 9 (docs/REGLAS.md, «Modo Libre»).
- * - AC-2: gastar los huecos B y A deja solo C sin avanzar el generador;
- *   la reposición de tres extracciones ocurre solo al vaciarse la bandeja.
- * - AC-3: restaurar tras gastar un hueco produce la misma tanda siguiente.
+ * - AC-1: with seed 0 the three states are 1013904223, 1196435762 and
+ *   3519870697, with indices 2, 3 and 9 (docs/RULES.md, «Free mode»).
+ * - AC-2: spending slots B and A leaves only C without advancing the
+ *   generator; the three-draw replenishment happens only when the tray
+ *   empties.
+ * - AC-3: restoring after spending a slot produces the same next batch.
  *
- * Además cubre los requisitos de prueba del punto 3 de la ficha:
- * 100 tandas reproducibles, duplicados permitidos y semilla máxima sin
- * desbordamiento. Todos los datos son constantes fijas y reproducibles
- * (norma de AGENTS.md); ningún test se desactiva.
+ * It also covers the test requirements of point 3 of the sheet: 100
+ * reproducible batches, allowed duplicates and the maximum seed without
+ * overflow. All data are fixed reproducible constants (norm of
+ * AGENTS.md); no test is disabled.
  */
 class DealTest {
 
     @Test
-    fun `seed_cero_produce_los_estados_e_indices_del_contrato`() {
-        // AC-1: cadena de extracciones con semilla 0; los números son el
-        // estado DESPUÉS de cada extracción (fila draw(state) de ARQUITECTURA).
+    fun `seed zero produces the contract states and indices`() {
+        // AC-1: draw chain with seed 0; the numbers are the state AFTER
+        // each draw (the draw(state) row of docs/ARCHITECTURE.md).
         val first = draw(0L)
         assertEquals(PieceId.of(2), first.piece)
         assertEquals(1013904223L, first.nextState)
@@ -38,12 +39,12 @@ class DealTest {
         assertEquals(PieceId.of(9), third.piece)
         assertEquals(3519870697L, third.nextState)
 
-        // Los índices corresponden a piezas del catálogo v1.
-        assertEquals("parV", ShapeCatalog.byIndex(2).name)
-        assertEquals("tríoH", ShapeCatalog.byIndex(3).name)
-        assertEquals("escalón", ShapeCatalog.byIndex(9).name)
+        // The indices correspond to pieces of catalog v1 (docs/RULES.md).
+        assertEquals("pairV", ShapeCatalog.byIndex(2).name)
+        assertEquals("trioH", ShapeCatalog.byIndex(3).name)
+        assertEquals("step", ShapeCatalog.byIndex(9).name)
 
-        // newDeal consume las tres extracciones en orden A, B, C.
+        // newDeal consumes the three draws in the order A, B and C.
         val deal = newDeal(0L)
         assertEquals(0L, deal.seed)
         assertEquals(3519870697L, deal.state)
@@ -52,8 +53,8 @@ class DealTest {
     }
 
     @Test
-    fun `usar_B_y_A_deja_solo_C_sin_avanzar_el_generador`() {
-        // AC-2: gastar solo huecos confirmados no adelanta el generador.
+    fun `using B and A leaves only C without advancing the generator`() {
+        // AC-2: spending only confirmed slots does not advance the generator.
         val deal = newDeal(0L)
         val afterBA = consume(consume(deal, 1), 0)
 
@@ -64,14 +65,14 @@ class DealTest {
     }
 
     @Test
-    fun `usar_C_repone_tres_extracciones`() {
-        // AC-2: gastar el último hueco vacía la bandeja y la reposición
-        // consume exactamente tres extracciones (tanda nueva en A, B, C).
-        // Cadena de referencia desde semilla 0:
-        //   s3 = 3519870697 (estado tras newDeal)
-        //   s4 = 2868466484 -> índice 8
-        //   s5 = 1649599747 -> índice 4
-        //   s6 = 2670642822 -> índice 7
+    fun `using C refills with three draws`() {
+        // AC-2: spending the last slot empties the tray and the replenishment
+        // consumes exactly three draws (new batch in A, B and C).
+        // Reference chain from seed 0:
+        //   s3 = 3519870697 (state after newDeal)
+        //   s4 = 2868466484 -> index 8
+        //   s5 = 1649599747 -> index 4
+        //   s6 = 2670642822 -> index 7
         val deal = newDeal(0L)
         val refilled = consume(consume(consume(deal, 1), 0), 2)
 
@@ -81,8 +82,9 @@ class DealTest {
     }
 
     @Test
-    fun `reponer_solo_al_vaciarse`() {
-        // AC-2 (complemento): consumir un único hueco no repone ni avanza.
+    fun `refill happens only when the tray empties`() {
+        // AC-2 (complement): spending a single slot does not replenish nor
+        // advance the generator.
         val deal = newDeal(0L)
         val afterA = consume(deal, 0)
         assertEquals(Tray(listOf(null, PieceId.of(3), PieceId.of(9))), afterA.tray)
@@ -94,9 +96,10 @@ class DealTest {
     }
 
     @Test
-    fun `consulta_no_avanza_el_generador`() {
-        // Separación extracción/consulta: leer la bandeja repetidamente
-        // (previsualizar, rotar, reabrir) no altera tray, estado ni semilla.
+    fun `querying does not advance the generator`() {
+        // Separation of drawing and querying: reading the tray repeatedly
+        // (previewing, rotating, reopening) does not alter tray, state or
+        // seed.
         val deal = newDeal(0L)
         val expectedPieces = deal.tray.pieces.toList()
         repeat(10) {
@@ -104,22 +107,23 @@ class DealTest {
             assertEquals(3519870697L, deal.state)
             assertEquals(0L, deal.seed)
         }
-        // La misma semilla reproduce la misma tanda: no hay mezcla oculta.
+        // The same seed reproduces the same batch: no hidden shuffle.
         assertEquals(newDeal(0L), deal)
     }
 
     @Test
-    fun `restaurar_tras_gastar_un_hueco_reproduce_la_misma_tanda`() {
-        // AC-3: tras gastar un hueco, restaurar desde datos primitivos
-        // (semilla, estado s y los tres huecos con IDs opcionales) y seguir
-        // jugando produce la misma tanda siguiente que la partida continua.
+    fun `restoring after spending a slot reproduces the same next batch`() {
+        // AC-3: after spending a slot, restoring from primitive data
+        // (seed, state s and the three slots with optional IDs) and
+        // continuing to play produces the same next batch as the
+        // uninterrupted game.
         val seed = 7L
 
-        // Control: misma sesión sin interrumpir, gastando A, B y C.
+        // Control: same session without interruption, spending A, B and C.
         val control = consume(consume(consume(newDeal(seed), 0), 1), 2)
 
-        // Partida que gasta el hueco A y «reabre» la app serializando a
-        // primitivos y reconstruyendo el estado.
+        // Game that spends slot A and «reopens» the app by serializing to
+        // primitives and rebuilding the state.
         val half = consume(newDeal(seed), 0)
         val restored = DealState(
             seed = half.seed,
@@ -133,28 +137,28 @@ class DealTest {
     }
 
     @Test
-    fun `cien_tandas_completas_son_reproducibles`() {
-        // Ficha punto 3: 100 tandas consumidas por completo, dos ejecuciones
-        // con la misma semilla dan secuencias idénticas; el estado avanza
-        // exactamente tres extracciones por tanda.
+    fun `one hundred full batches are reproducible`() {
+        // Sheet point 3: 100 batches consumed completely; two runs with the
+        // same seed give identical sequences; the state advances exactly
+        // three draws per batch.
         val seed = 1234567L
-        val runA = playHundredTandas(seed)
-        val runB = playHundredTandas(seed)
+        val runA = playHundredBatches(seed)
+        val runB = playHundredBatches(seed)
         assertEquals(runA, runB)
 
         runA.forEach { tray ->
             assertEquals(TRAY_EXPECTED_SIZE, tray.size)
             tray.forEach { id ->
-                assertTrue("id fuera de rango: $id", id == null || id in PieceId.MIN_ID..PieceId.MAX_ID)
+                assertTrue("id out of range: $id", id == null || id in PieceId.MIN_ID..PieceId.MAX_ID)
             }
         }
     }
 
     @Test
-    fun `duplicados_en_una_tanda_son_validos`() {
-        // Ficha punto 3: «Puede haber duplicados» (docs/REGLAS.md). La semilla
-        // 2 produce en la primera tanda los índices 2, 5 y 2 (parV, codo,
-        // parV); dato fijado por escaneo determinista, no aleatorio.
+    fun `duplicates in a batch are valid`() {
+        // Sheet point 3: «Duplicates are allowed» (docs/RULES.md). Seed 2
+        // produces in the first batch the indices 2, 5 and 2 (pairV, elbow,
+        // pairV); data fixed by deterministic scan, not random.
         val deal = newDeal(2L)
         assertEquals(
             listOf(PieceId.of(2), PieceId.of(5), PieceId.of(2)),
@@ -162,8 +166,9 @@ class DealTest {
         )
         assertEquals(811535379L, deal.state)
 
-        // La tanda con duplicado se consume y repone sin problema; la tanda
-        // siguiente también trae un duplicado (índices 8, 8 y 1) y se acepta.
+        // The batch with duplicates is consumed and replenished without
+        // problem; the next batch also brings a duplicate (indices 8, 8 and
+        // 1) and it is accepted.
         val refilled = consume(consume(consume(deal, 0), 1), 2)
         assertEquals(503495672L, refilled.state)
         assertEquals(
@@ -174,15 +179,15 @@ class DealTest {
     }
 
     @Test
-    fun `semilla_maxima_no_desborda`() {
-        // Ficha punto 3: semilla 0xFFFFFFFF; todos los estados permanecen en
-        // 0..0xFFFFFFFF (Long sin signo de 32 bits) y los índices en 0..11.
+    fun `maximum seed does not overflow`() {
+        // Sheet point 3: seed 0xFFFFFFFF; all states remain in
+        // 0..0xFFFFFFFF (unsigned 32-bit Long) and the indices in 0..11.
         val maxSeed = 0xffffffffL
         var state = maxSeed
         repeat(50) {
             val drawn = draw(state)
-            assertTrue("estado negativo: ${drawn.nextState}", drawn.nextState >= 0L)
-            assertTrue("estado fuera de rango: ${drawn.nextState}", drawn.nextState <= maxSeed)
+            assertTrue("negative state: ${drawn.nextState}", drawn.nextState >= 0L)
+            assertTrue("state out of range: ${drawn.nextState}", drawn.nextState <= maxSeed)
             assertTrue(drawn.piece.id in PieceId.MIN_ID..PieceId.MAX_ID)
             state = drawn.nextState
         }
@@ -195,8 +200,8 @@ class DealTest {
     }
 
     @Test
-    fun `consume_rechaza_hueco_fuera_de_rango_o_ya_vacio`() {
-        // Norma de ARQUITECTURA: una acción inválida no gasta nada.
+    fun `consume rejects slots out of range or already empty`() {
+        // Norm of docs/ARCHITECTURE.md: an invalid action spends nothing.
         val deal = newDeal(0L)
         assertRejected { consume(deal, -1) }
         assertRejected { consume(deal, TRAY_EXPECTED_SIZE) }
@@ -204,7 +209,7 @@ class DealTest {
         val emptyA = consume(deal, 0)
         assertRejected { consume(emptyA, 0) }
 
-        // Las acciones rechazadas no modificaron el estado de entrada.
+        // The rejected actions did not modify the input state.
         assertEquals(newDeal(0L), deal)
     }
 
@@ -213,12 +218,12 @@ class DealTest {
     }
 
     /**
-     * Consume por completo 100 tandas desde [seed] y devuelve los IDs de
-     * pieza (o null) de cada tanda en el orden en que se repartieron. El
-     * estado del generador avanza tres extracciones por tanda; se verifica
-     * con la cadena [nextDrawState] como control independiente.
+     * Consumes 100 batches completely from [seed] and returns the piece IDs
+     * (or null) of each batch in the order they were dealt. The generator
+     * state advances three draws per batch; verified with the
+     * [nextDrawState] chain as an independent control.
      */
-    private fun playHundredTandas(seed: Long): List<List<Int?>> {
+    private fun playHundredBatches(seed: Long): List<List<Int?>> {
         var deal = newDeal(seed)
         var expectedState = deal.state
         val trays = mutableListOf<List<Int?>>()
@@ -226,7 +231,7 @@ class DealTest {
             trays += deal.tray.pieces.map { piece -> piece?.id }
             deal = consume(consume(consume(deal, 0), 1), 2)
             repeat(TRAY_EXPECTED_SIZE) { expectedState = nextDrawState(expectedState) }
-            assertEquals("el estado debe avanzar tres extracciones por tanda", expectedState, deal.state)
+            assertEquals("the state must advance three draws per batch", expectedState, deal.state)
         }
         return trays
     }
@@ -234,9 +239,9 @@ class DealTest {
     private inline fun assertRejected(block: () -> DealState) {
         try {
             block()
-            fail("se esperaba IllegalArgumentException por acción inválida")
+            fail("expected IllegalArgumentException for an invalid action")
         } catch (expected: IllegalArgumentException) {
-            // Rechazo esperado: la acción inválida no modifica nada.
+            // Expected rejection: the invalid action modifies nothing.
         }
     }
 }

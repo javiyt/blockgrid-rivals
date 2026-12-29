@@ -1,64 +1,65 @@
 package dev.javiyt.blockgridrivals.engine
 
 /**
- * Reparto reproducible de tandas de tres piezas (docs/tareas/T06.md).
+ * Reproducible dealing of batches of three pieces (docs/tasks/T06.md).
  *
- * El generador es un LCG puro sobre un estado de 32 bits sin signo
- * almacenado en [Long] (docs/REGLAS.md, «Modo Libre»):
- * `s = (1664525 * s + 1013904223) and 0xffffffff` y el índice de pieza es
- * `(s * 12) / 2^32` por división entera. No hay generadores globales ni
- * estado compartido (norma de docs/ARQUITECTURA.md): cada función es pura y
- * el estado viaja explícitamente en [DealState], que puede serializarse y
- * restaurarse desde datos primitivos para reanudar una partida.
+ * The generator is a pure LCG over an unsigned 32-bit state stored in a
+ * [Long] (docs/RULES.md, «Free mode»): `s = (1664525 * s + 1013904223) and
+ * 0xffffffff` and the piece index is `(s * 12) / 2^32` by integer division.
+ * There are no global generators nor shared state (norm of
+ * docs/ARCHITECTURE.md): every function is pure and the state travels
+ * explicitly in [DealState], which can be serialized and restored from
+ * primitive data to resume a game.
  *
- * La bandeja tiene tres huecos fijos A, B y C (índices 0, 1 y 2) con
- * identificadores de pieza opcionales: un hueco gastado queda `null` hasta
- * la reposición. Gastar un hueco no avanza el generador; la reposición de
- * una tanda nueva (tres extracciones en orden A, B, C) ocurre solo cuando
- * la bandeja queda vacía. Puede haber duplicados dentro de una tanda.
+ * The tray has three fixed slots A, B and C (indices 0, 1 and 2) with
+ * optional piece identifiers: a spent slot stays `null` until the
+ * replenishment. Spending a slot does not advance the generator; a new
+ * batch is dealt only when the tray empties ("Another batch is only dealt
+ * after spending the three pieces", docs/RULES.md). Duplicates within a
+ * batch are allowed.
  *
- * Extracción y consulta están separadas: [draw] y [newDeal]/[consume]
- * cambian el estado del generador; leer [DealState.tray] es una consulta
- * pura. El motor nunca baraja al previsualizar, rotar la pantalla o reabrir
- * la app (docs/REGLAS.md, «Resolver una jugada»).
+ * Drawing and querying are separated: [draw] and [newDeal]/[consume] change
+ * the generator state; reading [DealState.tray] is a pure query. The engine
+ * never reshuffles when previewing, rotating the screen or reopening the
+ * app (docs/RULES.md).
  */
 
-/** Multiplicador del LCG del reparto (docs/REGLAS.md, «Modo Libre»). */
+/** LCG multiplier of the dealing (docs/RULES.md, «Free mode»). */
 const val DRAW_MULTIPLIER: Long = 1664525L
 
-/** Incremento del LCG del reparto (docs/REGLAS.md, «Modo libre»). */
+/** LCG increment of the dealing (docs/RULES.md, «Free mode»). */
 const val DRAW_INCREMENT: Long = 1013904223L
 
-/** Máscara del estado de 32 bits sin signo almacenado en [Long]. */
+/** Mask of the unsigned 32-bit state stored in a [Long]. */
 const val DRAW_MASK: Long = 0xffffffffL
 
-/** Número de huecos de la bandeja: posiciones fijas A, B y C. */
+/** Number of tray slots: the fixed positions A, B and C. */
 const val TRAY_SIZE: Int = 3
 
 private const val CATALOG_SIZE = 12
 private const val TWO_POW_32 = 4294967296L
 
 /**
- * Una extracción del generador: el identificador de pieza elegido y el
- * siguiente estado del generador (fila `draw(state)` de
- * docs/ARQUITECTURA.md). Función pura; el estado se pasa explícitamente.
+ * One draw of the generator: the chosen piece identifier and the next
+ * generator state (the `draw(state)` row of docs/ARCHITECTURE.md). Pure
+ * function; the state is passed explicitly.
  */
 data class Draw(val piece: PieceId, val nextState: Long)
 
 /**
- * Da un paso del LCG del reparto sobre [state] y devuelve el nuevo estado
- * en el rango `0..0xffffffff`. Sin efectos secundarios y sin estado
- * global; [state] puede ser cualquier valor en el rango de 32 bits.
+ * Takes one LCG step of the dealing over [state] and returns the new state
+ * in the range `0..0xffffffff`. No side effects and no global state; [state]
+ * can be any value in the 32-bit range.
  */
 fun nextDrawState(state: Long): Long {
-    // El producto cabe en Long: 1664525 * 0xffffffff < Long.MAX_VALUE.
+    // The product fits in a Long: 1664525 * 0xffffffff < Long.MAX_VALUE.
     return (DRAW_MULTIPLIER * state + DRAW_INCREMENT) and DRAW_MASK
 }
 
 /**
- * Realiza una extracción desde [state]: aplica un paso del LCG y traduce
- * el estado al índice del catálogo `(s * 12) / 2^32` (división entera).
- * No muta nada; devuelve pieza e siguiente estado como [Draw].
+ * Performs one draw from [state]: applies an LCG step and translates the
+ * state to the catalog index `(s * 12) / 2^32` (integer division). Mutates
+ * nothing; returns the piece and the next state as a [Draw].
  */
 fun draw(state: Long): Draw {
     val nextState = nextDrawState(state)
@@ -67,10 +68,10 @@ fun draw(state: Long): Draw {
 }
 
 /**
- * Bandeja de tres huecos fijos A, B y C (índices 0, 1 y 2) con
- * identificadores de pieza opcionales. Un hueco gastado se representa con
- * `null` y permanece vacío hasta la reposición conjunta. Inmutable y con
- * igualdad por contenido, como el resto de modelos del motor.
+ * Tray of three fixed slots A, B and C (indices 0, 1 and 2) with optional
+ * piece identifiers. A spent slot is represented with `null` and stays
+ * empty until the joint replenishment. Immutable with equality by content,
+ * like the rest of the engine models.
  */
 data class Tray(val pieces: List<PieceId?>) {
 
@@ -78,38 +79,39 @@ data class Tray(val pieces: List<PieceId?>) {
         require(pieces.size == TRAY_SIZE) { "tray must have exactly $TRAY_SIZE slots" }
     }
 
-    /** Cierto si los tres huecos tienen pieza (tanda recién repartida). */
+    /** True when the three slots have a piece (a freshly dealt batch). */
     val isFull: Boolean
         get() = pieces.all { it != null }
 
-    /** Cierto si los tres huecos están gastados. */
+    /** True when the three slots are spent. */
     val isEmpty: Boolean
         get() = pieces.all { it == null }
 }
 
 /**
- * Fragmento del estado estable de docs/ARQUITECTURA.md relativo al reparto
- * (docs/tareas/T06.md): la semilla con la que se creó la sesión, el estado
- * actual `s` del generador y la bandeja de tres huecos con IDs opcionales.
- * Al ser una data class inmutable, puede serializarse a primitivos y
- * restaurarse tal cual para reanudar la partida (AC-3 de T06).
+ * Fragment of the stable state of docs/ARCHITECTURE.md relative to the
+ * dealing (docs/tasks/T06.md): the seed with which the session was created,
+ * the current generator state `s` and the tray of three slots with optional
+ * IDs. Being an immutable data class, it can be serialized to primitives
+ * and restored as is to resume the game (AC-3 of T06).
  */
 data class DealState(
-    /** Semilla elegida por la app al crear la sesión (docs/REGLAS.md). */
+    /** Seed chosen by the app when creating the session (docs/RULES.md). */
     val seed: Long,
 
-    /** Estado actual del generador, en el rango `0..0xffffffff`. */
+    /** Current generator state, in the range `0..0xffffffff`. */
     val state: Long,
 
-    /** Bandeja actual con los tres huecos fijos; los gastados son `null`. */
+    /** Current tray with the three fixed slots; the spent ones are `null`. */
     val tray: Tray,
 )
 
 /**
- * Crea una tanda nueva a partir de [seed]: consume tres extracciones en el
- * orden de huecos A, B y C (docs/REGLAS.md, «Modo Libre»). La semilla se
- * normaliza a 32 bits sin signo antes de extraer. Determinista: la misma
- * semilla produce siempre la misma tanda y el mismo estado.
+ * Creates a new batch from [seed]: consumes three draws in the order of
+ * slots A, B and C ("Each batch consumes three draws, in order A, B, C",
+ * docs/RULES.md, «Free mode»). The seed is normalized to an unsigned 32-bit
+ * value before drawing. Deterministic: the same seed always produces the
+ * same batch and the same state.
  */
 fun newDeal(seed: Long): DealState {
     val (state, tray) = dealThree(seed and DRAW_MASK)
@@ -117,15 +119,15 @@ fun newDeal(seed: Long): DealState {
 }
 
 /**
- * Gasta el hueco [slot] (0 = A, 1 = B, 2 = C) de [deal]. Solo el hueco
- * indicado se queda vacío; el estado del generador no avanza salvo que la
- * bandeja quede vacía, en cuyo caso se repone una tanda nueva completa
- * (tres extracciones en orden A, B, C) — «Solo se reparte otra tanda al
- * gastar las tres piezas» (docs/REGLAS.md).
+ * Spends the slot [slot] (0 = A, 1 = B, 2 = C) of [deal]. Only the
+ * indicated slot stays empty; the generator state does not advance unless
+ * the tray empties, in which case a complete new batch is replenished
+ * (three draws in the order A, B and C) — "Another batch is only dealt
+ * after spending the three pieces" (docs/RULES.md).
  *
- * Función pura: una acción inválida (hueco fuera de rango o ya gastado)
- * lanza [IllegalArgumentException] sin modificar la entrada ni la próxima
- * extracción.
+ * Pure function: an invalid action (slot out of range or already spent)
+ * throws [IllegalArgumentException] without modifying the input nor the
+ * next draw (norm of docs/ARCHITECTURE.md).
  */
 fun consume(deal: DealState, slot: Int): DealState {
     require(slot in 0 until TRAY_SIZE) { "tray slot $slot outside 0..${TRAY_SIZE - 1}" }
@@ -133,7 +135,8 @@ fun consume(deal: DealState, slot: Int): DealState {
 
     val remaining = deal.tray.pieces.toMutableList().also { it[slot] = null }
     if (remaining.any { it != null }) {
-        // Queda pieza en la bandeja: no se repone y el generador no avanza.
+        // A piece remains in the tray: no replenishment and the generator
+        // does not advance.
         return deal.copy(tray = Tray(remaining))
     }
     val (state, tray) = dealThree(deal.state)
@@ -141,9 +144,9 @@ fun consume(deal: DealState, slot: Int): DealState {
 }
 
 /**
- * Repone una tanda completa desde [state]: tres extracciones en el orden
- * de huecos A, B y C. Devuelve el estado final del generador y la bandeja
- * nueva. Helper privado compartido por [newDeal] y [consume].
+ * Replenishes a complete batch from [state]: three draws in the order of
+ * slots A, B and C. Returns the final generator state and the new tray.
+ * Private helper shared by [newDeal] and [consume].
  */
 private fun dealThree(state: Long): Pair<Long, Tray> {
     var current = state
