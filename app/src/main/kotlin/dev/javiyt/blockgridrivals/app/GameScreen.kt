@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -41,6 +43,7 @@ import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.Offset
 import dev.javiyt.blockgridrivals.engine.PieceId
+import dev.javiyt.blockgridrivals.engine.PlayRejection
 import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.Shape
 import dev.javiyt.blockgridrivals.engine.ShapeCatalog
@@ -68,14 +71,17 @@ private const val MINI_CELL_SIZE_DP = 12
  * configuration change through [rememberSaveable] (Int-packed, the
  * engine models are not saveable by themselves).
  *
- * The container emits intents; it never executes moves during a
- * recomposition (docs/ARCHITECTURE.md).
+ * The rejection reason (docs/tasks/T09.md, point 1) is also transient
+ * view state: it explains why the last tap was refused and is never
+ * stored in the stable state nor persisted. The container emits intents;
+ * it never executes moves during a recomposition (docs/ARCHITECTURE.md).
  */
 @Composable
 fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
     val gameState by viewModel.state.collectAsState()
     var selectedSlot by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var selectedAnchorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
+    var rejection by remember { mutableStateOf<PlayRejection?>(null) }
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
 
@@ -83,21 +89,47 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
         gameState = gameState,
         selectedSlot = selectedSlot,
         selectedAnchor = selectedAnchor,
+        rejection = rejection,
         onSlotTap = { slot ->
+            // A new selection context (selecting another slot or
+            // cancelling) clears the transient rejection and the marked
+            // anchor (T09, point 1).
+            rejection = null
+            selectedAnchorPacked = NO_SELECTION
             selectedSlot = if (selectedSlot == slot) NO_SELECTION else slot
         },
         onCellTap = { row, column ->
-            if (selectedSlot != NO_SELECTION) {
+            // The board is blocked at game over (T09, point 2): a
+            // finished session accepts no game inputs (docs/RULES.md
+            // step 4), so no intent is dispatched in the LOST phase.
+            if (gameState.phase == GamePhase.PLAYING && selectedSlot != NO_SELECTION) {
+                // Mark the tapped anchor before sending (T09, point 1).
+                // A rejection keeps it so the user can pick another
+                // anchor; an acceptance clears it with the selection.
+                selectedAnchorPacked = row * Board.SIZE + column
                 val result = viewModel.submit(
                     GameIntent.Place(slot = selectedSlot, anchor = Anchor(row, column)),
                 )
                 if (result is PlayResult.Accepted) {
-                    // A placed piece clears the selection; a rejection
-                    // keeps it so the user can pick another anchor.
+                    // A placed piece clears the selection and the anchor;
+                    // the points are announced from the engine state.
                     selectedSlot = NO_SELECTION
                     selectedAnchorPacked = NO_SELECTION
+                    rejection = null
+                } else if (result is PlayResult.Rejected) {
+                    // An invalid position keeps the selection and
+                    // explains the reason (T09, point 1).
+                    rejection = result.reason
                 }
             }
+        },
+        onRestart = {
+            // «Another game»: full reset with a new session identity
+            // (T09, point 3). The transient view state is cleared too.
+            selectedSlot = NO_SELECTION
+            selectedAnchorPacked = NO_SELECTION
+            rejection = null
+            viewModel.restart()
         },
         modifier = modifier,
     )
@@ -115,14 +147,20 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * [GameState] plus the transient selection. All the texts come from
  * resources and every interactive region carries a test tag for the
  * tests (AC-4; point 3 of the sheet).
+ *
+ * At game over (docs/tasks/T09.md, points 2–3) the board is blocked by
+ * the caller, the final score and «Another game» are shown, and a
+ * rejected tap explains its reason through [rejection].
  */
 @Composable
 fun GameScreen(
     gameState: GameState,
     selectedSlot: Int,
     selectedAnchor: Anchor?,
+    rejection: PlayRejection?,
     onSlotTap: (Int) -> Unit,
     onCellTap: (Int, Int) -> Unit,
+    onRestart: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Preview cells of the selected piece at the selected anchor: a pure
@@ -155,6 +193,7 @@ fun GameScreen(
             BoardGrid(
                 gameState = gameState,
                 previewCells = previewCells,
+                selectedAnchor = selectedAnchor,
                 onCellTap = onCellTap,
                 availableWidthDp = maxWidth.value,
                 availableHeightDp = maxHeight.value,
@@ -167,6 +206,15 @@ fun GameScreen(
             onSlotTap = onSlotTap,
             modifier = Modifier.fillMaxWidth().testTag("tray"),
         )
+        if (rejection != null) {
+            // The reason of the last refused tap (T09, point 1); the
+            // selection stays so the user can pick another anchor.
+            Text(
+                text = stringResource(rejection.messageRes()),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("rejection_message"),
+            )
+        }
         if (gameState.phase == GamePhase.LOST) {
             Spacer(Modifier.height(SECTION_GAP_DP.dp))
             Text(
@@ -174,8 +222,33 @@ fun GameScreen(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("game_over"),
             )
+            Text(
+                text = stringResource(R.string.final_score, gameState.points),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.testTag("final_score"),
+            )
+            Button(
+                onClick = onRestart,
+                modifier = Modifier.testTag("another_game"),
+            ) {
+                Text(text = stringResource(R.string.another_game))
+            }
         }
     }
+}
+
+/**
+ * Maps an engine rejection to its explanatory string (T09, point 1).
+ * The six values of [PlayRejection] are covered exhaustively, so a new
+ * reason fails the build instead of rendering nothing.
+ */
+private fun PlayRejection.messageRes(): Int = when (this) {
+    PlayRejection.NOT_PLAYING -> R.string.rejection_not_playing
+    PlayRejection.SESSION_MISMATCH -> R.string.rejection_session_mismatch
+    PlayRejection.STALE_TURN -> R.string.rejection_stale_turn
+    PlayRejection.INVALID_SLOT -> R.string.rejection_invalid_slot
+    PlayRejection.OUT_OF_BOUNDS -> R.string.rejection_out_of_bounds
+    PlayRejection.OVERLAP -> R.string.rejection_overlap
 }
 
 @Composable
@@ -196,12 +269,15 @@ private fun PointsHeader(gameState: GameState, modifier: Modifier) {
  * 8×8 grid with the single geometry of [BoardGeometry]: one cell side
  * for rows and columns (square cells), sized to fit the available area
  * (AC-2). Each cell carries its `cell_row_column` test tag; the
- * occupancy comes from [GameState.board].
+ * occupancy comes from [GameState.board]. The occupancy and the marked
+ * anchor (docs/tasks/T09.md, point 1) are published as content
+ * descriptions so the instrumented tests do not depend on colors.
  */
 @Composable
 private fun BoardGrid(
     gameState: GameState,
     previewCells: Set<Cell>?,
+    selectedAnchor: Anchor?,
     onCellTap: (Int, Int) -> Unit,
     availableWidthDp: Float,
     availableHeightDp: Float,
@@ -219,16 +295,36 @@ private fun BoardGrid(
             Row {
                 repeat(Board.SIZE) { column ->
                     val cell = Cell(row, column)
+                    val isAnchor = selectedAnchor != null &&
+                        selectedAnchor.row == row && selectedAnchor.column == column
                     val color = when {
                         previewCells?.contains(cell) == true -> MaterialTheme.colorScheme.tertiary
                         gameState.board.contains(cell) -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
+                    val occupancy = stringResource(
+                        if (gameState.board.contains(cell)) {
+                            R.string.cell_occupied
+                        } else {
+                            R.string.cell_empty
+                        },
+                    )
+                    val cellDescription = stringResource(
+                        if (isAnchor) {
+                            R.string.cell_anchor_description
+                        } else {
+                            R.string.cell_description
+                        },
+                        row,
+                        column,
+                        occupancy,
+                    )
                     Box(
                         modifier = Modifier
                             .size(cellSize)
                             .background(color = color, shape = RoundedCornerShape(2.dp))
                             .clickable { onCellTap(row, column) }
+                            .semantics { contentDescription = cellDescription }
                             .testTag("cell_${row}_${column}"),
                     )
                     if (column < Board.SIZE - 1) Spacer(Modifier.width(gap))
@@ -262,14 +358,21 @@ private fun TrayRow(
             )
             val pieceLabel = piece?.let { ShapeCatalog.byId(it).name }
                 ?: stringResource(R.string.slot_empty)
+            // The selection is published as semantics too (T09, point
+            // 1), so the instrumented tests do not depend on colors.
+            val slotDescription = stringResource(
+                if (slot == selectedSlot) {
+                    R.string.tray_slot_selected_description
+                } else {
+                    R.string.tray_slot_description
+                },
+                slotLabel,
+                pieceLabel,
+            )
             TraySlot(
                 piece = piece,
                 selected = slot == selectedSlot,
-                contentDescription = stringResource(
-                    R.string.tray_slot_description,
-                    slotLabel,
-                    pieceLabel,
-                ),
+                contentDescription = slotDescription,
                 onTap = { onSlotTap(slot) },
                 modifier = Modifier.testTag("tray_slot_$slot"),
             )
@@ -341,8 +444,10 @@ private fun PreviewSurface(gameState: GameState) {
                 gameState = gameState,
                 selectedSlot = NO_SELECTION,
                 selectedAnchor = null,
+                rejection = null,
                 onSlotTap = {},
                 onCellTap = { _, _ -> },
+                onRestart = {},
             )
         }
     }

@@ -14,6 +14,8 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"
+        // Instrumented Compose tests (T09): the standard AndroidX runner.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -56,6 +58,15 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    // Instrumented Compose tests (T09, docs/tasks/T09.md point 3): the
+    // BOM is declared here too because platform constraints of the main
+    // implementation do not reach the androidTest configurations.
+    // Test-only: they do not enter the release APK.
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     // Unit tests of the ViewModel and the board geometry (T08).
     testImplementation(libs.junit)

@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModelStore
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.PieceId
+import dev.javiyt.blockgridrivals.engine.PlayRejection
 import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.ShapeCatalog
+import dev.javiyt.blockgridrivals.engine.newGame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -40,6 +42,23 @@ class GameViewModelTest {
         override fun nextSeed(): Long {
             requestCount++
             return seed
+        }
+    }
+
+    /**
+     * Sequential seed source: each session creation asks for the next
+     * seed (docs/tasks/T09.md, point 3: a restart gets a new session
+     * identity). The counter keeps the T08 «one seed per session»
+     * guarantee checkable.
+     */
+    private class SequenceSeedSource(vararg seeds: Long) : SeedSource {
+        private val remaining = ArrayDeque(seeds.toList())
+        var requestCount = 0
+            private set
+
+        override fun nextSeed(): Long {
+            requestCount++
+            return remaining.removeFirst()
         }
     }
 
@@ -130,5 +149,53 @@ class GameViewModelTest {
         assertTrue(result is PlayResult.Rejected)
         assertEquals(before, viewModel.state.value)
         assertEquals(0L, viewModel.state.value.turn)
+    }
+
+    @Test
+    fun `restart resets to zero with a new session identity`() {
+        // docs/tasks/T09.md, point 3: «Another game» is a full reset
+        // with a new session identity. The sequential source gives the
+        // second session a different seed; points, turn and phase are
+        // back to the fresh-game values.
+        val source = SequenceSeedSource(0L, 1L)
+        val viewModel = GameViewModel(source)
+
+        val seedBefore = viewModel.state.value.deal.seed
+        val placed = viewModel.submit(GameIntent.Place(slot = 0, anchor = Anchor(0, 0)))
+        assertTrue(placed is PlayResult.Accepted)
+        assertEquals(2L, viewModel.state.value.points)
+
+        viewModel.restart()
+
+        val state = viewModel.state.value
+        assertEquals(0L, state.points)
+        assertEquals(0L, state.turn)
+        assertEquals(GamePhase.PLAYING, state.phase)
+        assertTrue("a restart must start a new session", state.deal.seed != seedBefore)
+        // One seed per session creation (T08 AC-3): constructor + restart.
+        assertEquals(2, source.requestCount)
+    }
+
+    @Test
+    fun `the newSession seam forces a terminal fixture and the engine blocks inputs`() {
+        // Injectable fixture for the end of the game (docs/tasks/T09.md,
+        // point 3): the seam replaces the session factory, so a LOST
+        // phase can be tested headless. A finished session accepts no
+        // game inputs: the engine rejects with NOT_PLAYING and the
+        // ViewModel publishes nothing (docs/RULES.md step 4).
+        val source = SequenceSeedSource(0L)
+        val viewModel = GameViewModel(source) { seed ->
+            newGame(seed).copy(phase = GamePhase.LOST, points = 12)
+        }
+        val state = viewModel.state.value
+        assertEquals(GamePhase.LOST, state.phase)
+        assertEquals(12L, state.points)
+
+        val result = viewModel.submit(GameIntent.Place(slot = 0, anchor = Anchor(0, 0)))
+
+        assertTrue(result is PlayResult.Rejected)
+        assertEquals(PlayRejection.NOT_PLAYING, (result as PlayResult.Rejected).reason)
+        assertEquals(state, viewModel.state.value)
+        assertEquals(1, source.requestCount)
     }
 }

@@ -46,13 +46,22 @@ sealed interface GameIntent {
  * `:engine`). Transient visual data (dialogs, animations, selection) is
  * never stored here (docs/ARCHITECTURE.md); the selection lives in the
  * view state of [GameRoot].
+ *
+ * The [newSession] seam (docs/tasks/T09.md, point 3) creates every
+ * session, both at construction and in [restart]; it defaults to the
+ * engine [newGame] and is injectable so that tests can force a terminal
+ * fixture. Each session still asks the source exactly one seed (AC-3 of
+ * T08): the guarantee holds per session creation, not per ViewModel.
  */
-class GameViewModel(seedSource: SeedSource) : ViewModel() {
+class GameViewModel(
+    private val seedSource: SeedSource,
+    private val newSession: (Long) -> GameState = ::newGame,
+) : ViewModel() {
 
     private val lock = Any()
 
     /** Single observable state of the session (docs/ARCHITECTURE.md). */
-    private val _state = MutableStateFlow(newGame(seedSource.nextSeed()))
+    private val _state = MutableStateFlow(newSession(seedSource.nextSeed()))
 
     val state: StateFlow<GameState> = _state.asStateFlow()
 
@@ -79,6 +88,19 @@ class GameViewModel(seedSource: SeedSource) : ViewModel() {
             _state.value = result.state
         }
         result
+    }
+
+    /**
+     * Starts a new session with a full reset (docs/tasks/T09.md,
+     * point 3; docs/RULES.md step 5: «In Free mode generate a new
+     * seed»): asks the source for a new seed and publishes a fresh game
+     * with zero points and a new session identity. Serialized with the
+     * same lock as [submit], so a restart never interleaves with a move.
+     */
+    fun restart() {
+        synchronized(lock) {
+            _state.value = newSession(seedSource.nextSeed())
+        }
     }
 
     /**
