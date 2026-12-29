@@ -9,29 +9,50 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
+import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 
 /**
- * Single Activity of the app (docs/ARCHITECTURE.md): it hosts the game
- * since T08 (docs/tasks/T08.md). The [GameViewModel] is created through
- * its Factory and survives configuration changes such as rotation, so
- * the deal and the turn are preserved (AC-1). The root consumes the
- * system bar insets so that nothing is cropped (AC-2). Offline, without
- * permissions and without telemetry (AGENTS.md).
+ * Single Activity of the app (docs/ARCHITECTURE.md): it hosts the
+ * [AppRoot] container since T15 (docs/tasks/T15.md) — home, chapter
+ * map and the game share one Activity, one ViewModel and one
+ * declarative interface. The campaign catalog is read once from the
+ * packaged asset through [AssetCampaignTextSource] (docs/tasks/T12.md)
+ * and feeds the in-memory progress model (T15, point 3); a catalog
+ * failure leaves Free available (T12, point 3). The [GameViewModel] is
+ * created through its Factory and survives configuration changes such
+ * as rotation, so the session and the progress are preserved (AC-1 of
+ * T08). The root consumes the system bar insets so that nothing is
+ * cropped (AC-2 of T08). Offline, without permissions and without
+ * telemetry (AGENTS.md).
  */
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The catalog is loaded once per Activity: the reader is pure
+        // and the asset is deterministic, so a rotation re-reads the
+        // same content. The progress model lives in the ViewModel
+        // (AppRoot reads viewModel.progressStore), so recreation
+        // keeps the same instance and the same progress.
+        val campaignResult = loadCampaign(AssetCampaignTextSource(this))
+        val progressStore = (campaignResult as? CampaignLoadResult.Success)
+            ?.campaign
+            ?.levels
+            ?.let { levels -> CampaignProgressStore(levels.map { level -> level.id }) }
         // Constructor injection (docs/ARCHITECTURE.md): on recreation the
-        // same store re-resolves the same instance with the same deal.
+        // same store re-resolves the same instance with the same session.
         val viewModel: GameViewModel = ViewModelProvider(
             this,
-            GameViewModel.Factory(RandomSeedSource()),
+            GameViewModel.Factory(RandomSeedSource(), progressStore),
         )[GameViewModel::class.java]
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    GameRoot(viewModel = viewModel, modifier = Modifier.safeDrawingPadding())
+                    AppRoot(
+                        viewModel = viewModel,
+                        campaignResult = campaignResult,
+                        modifier = Modifier.safeDrawingPadding(),
+                    )
                 }
             }
         }
