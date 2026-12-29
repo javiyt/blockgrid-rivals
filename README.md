@@ -75,6 +75,27 @@ Note: `:app` has no unit tests yet (they are added in later tasks); `:app:testDe
 - [Solutions for tests](content/solutions.json)
 - [Validator](content/validate_levels.py), runnable with `python3 content/validate_levels.py`
 
+## Campaign content reader (T12)
+
+`content/campaign.json` is the single source of the Adventure catalog. The reader is pure Kotlin/JVM in `:engine` (`dev.javiyt.blockgridrivals.engine.campaign.parseCampaign(text)`): it takes the file text, validates it and returns immutable data without I/O and without changing the content. The app layer reads the packaged asset (`AssetCampaignTextSource` in `:app`) and injects the text; the tests inject reproducible fixtures and one test re-reads the real file.
+
+Schema of the document:
+
+- `version`: supported version is `1`.
+- `shapes`: the twelve shape codes of catalog v1, in the contractual order of indices 0–11 (identical to `ShapeCatalog`).
+- `levels`: each level has `id` (unique, non-empty, `L01`–`L24` in the included campaign), `chapter` (1–3), `board` (eight rows of eight characters: `.` free, `X` block, `*` gem), `trays` (non-empty list of batches; each batch is exactly three piece indices in 0–11), `goalLines` and `goalGems` (cumulative thresholds, never negative and not both zero at the same time).
+
+Validation also rejects: an initially complete row or column, a `goalGems` above the gems available on the board, and malformed JSON. The loader never throws: invalid content returns `CampaignLoadResult.Failure` with a list of `CampaignError(levelId, field, detail)`, so Free mode (which does not consult the catalog) stays available. The field syntax is: `json`, `version`, `shapes`, `shapes[i]`, `levels`, `levels[i]`, and per level `id`, `chapter`, `board`, `board[r]` (row length, invalid symbol or initially complete row), `trays`, `trays[b]` (batch not a triple), `trays[b][s]` (piece index out of range), `goalLines`, `goalGems`, `goals` (both thresholds zero).
+
+Packaging: only `campaign.json` is included in the APK, copied by the Gradle task `syncCampaignAsset` (`:app`) into `app/build/generated/campaignAssets/`, which feeds the main assets source set. `solutions.json` and `validate_levels.py` are test data and never ship; verify with `unzip -l app/build/outputs/apk/debug/app-debug.apk`.
+
+To add a level and its trace:
+
+1. Append the level to `levels` in `content/campaign.json` (keep the single source; do not reformat or normalize the existing data).
+2. Add its trace to `content/solutions.json` as a list of `[slot, row, column]` actions (zero-based; the trace must win exactly at the last action).
+3. Validate the data with `python3 content/validate_levels.py`.
+4. Run `./scripts/check.sh`: the JVM tests re-read the real file, so a broken level fails the build with its level ID and field.
+
 ## Getting started with an AI
 
 Copy this brief into a session with access to the repository.

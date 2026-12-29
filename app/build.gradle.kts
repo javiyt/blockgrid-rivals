@@ -4,6 +4,18 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+// T12 (docs/tasks/T12.md, point 1; docs/RULES.md «Included campaign»):
+// only content/campaign.json is packaged as a game resource. The copy is
+// a whitelist of a single file — never a srcDir of the whole content/
+// folder — so solutions.json and validate_levels.py never enter the APK
+// (AC-3). The generated directory feeds the main assets source set.
+val campaignAssetsDir = layout.buildDirectory.dir("generated/campaignAssets")
+
+val syncCampaignAsset = tasks.register<Copy>("syncCampaignAsset") {
+    from(rootProject.file("content/campaign.json"))
+    into(campaignAssetsDir)
+}
+
 android {
     namespace = "dev.javiyt.blockgridrivals"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -40,6 +52,13 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
     }
+
+    sourceSets {
+        getByName("main") {
+            // Generated copy of content/campaign.json (see syncCampaignAsset above).
+            assets.srcDir(campaignAssetsDir)
+        }
+    }
 }
 
 dependencies {
@@ -70,4 +89,14 @@ dependencies {
 
     // Unit tests of the ViewModel and the board geometry (T08).
     testImplementation(libs.junit)
+}
+
+// The asset merge tasks must see the generated campaign.json: the copy
+// runs before preBuild and before every merge*Assets task. Copy is
+// incremental, so editing content/campaign.json re-triggers the merge.
+tasks.named("preBuild") { dependsOn(syncCampaignAsset) }
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) {
+        dependsOn(syncCampaignAsset)
+    }
 }
