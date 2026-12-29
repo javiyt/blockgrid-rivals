@@ -1,5 +1,6 @@
 package dev.javiyt.blockgridrivals.app
 
+import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.Cell
 import org.junit.Assert.assertEquals
@@ -85,5 +86,142 @@ class BoardGeometryTest {
         assertNull(BoardGeometry.cellAt(0f, -1f, cellSize))
         assertNull(BoardGeometry.cellAt(side, 0f, cellSize))
         assertNull(BoardGeometry.cellAt(0f, side, cellSize))
+    }
+
+    @Test
+    fun `dragAnchorAt places the box above the finger and reaches the four corners`() {
+        // Two densities (docs/tasks/T10.md, AC-1): the 360 dp reference
+        // screen (cell 41.25 dp) and a narrower 320 dp screen, both with
+        // the same 2 dp gap; the geometry is in dp, density-independent.
+        val referenceCell = BoardGeometry.cellSizeForWidth(
+            360f - 2 * BoardGeometry.EDGE_MARGIN_DP,
+        )
+        val narrowCell = BoardGeometry.cellSizeForWidth(
+            320f - 2 * BoardGeometry.EDGE_MARGIN_DP,
+        )
+        for (cellSize in listOf(referenceCell, narrowCell)) {
+            val stride = cellSize + BoardGeometry.CELL_GAP_DP
+
+            // The finger's cell is the bottom-left of the box: a 2x2
+            // piece under the finger at (4, 2) anchors at (3, 2).
+            assertEquals(
+                Anchor(3, 2),
+                BoardGeometry.dragAnchorAt(
+                    2 * stride + cellSize / 2f,
+                    4 * stride + cellSize / 2f,
+                    cellSize,
+                    width = 2,
+                    height = 2,
+                ),
+            )
+
+            // Height 1 (dot): the anchor is the finger's cell.
+            assertEquals(
+                Anchor(5, 6),
+                BoardGeometry.dragAnchorAt(
+                    6 * stride + cellSize / 2f,
+                    5 * stride + cellSize / 2f,
+                    cellSize,
+                    width = 1,
+                    height = 1,
+                ),
+            )
+
+            // Height 3: the box sits two rows above the finger.
+            assertEquals(
+                Anchor(5, 0),
+                BoardGeometry.dragAnchorAt(
+                    0 * stride + cellSize / 2f,
+                    7 * stride + cellSize / 2f,
+                    cellSize,
+                    width = 1,
+                    height = 3,
+                ),
+            )
+
+            // The four corners are reachable (T10, AC-1): the clamping
+            // keeps the box on the board near the edges.
+            assertEquals(
+                Anchor(0, 0),
+                BoardGeometry.dragAnchorAt(cellSize / 2f, cellSize / 2f, cellSize, 2, 2),
+            )
+            assertEquals(
+                Anchor(0, 6),
+                BoardGeometry.dragAnchorAt(
+                    7 * stride + cellSize / 2f, cellSize / 2f, cellSize, 2, 2,
+                ),
+            )
+            assertEquals(
+                Anchor(6, 0),
+                BoardGeometry.dragAnchorAt(
+                    cellSize / 2f, 7 * stride + cellSize / 2f, cellSize, 2, 2,
+                ),
+            )
+            assertEquals(
+                Anchor(6, 6),
+                BoardGeometry.dragAnchorAt(
+                    7 * stride + cellSize / 2f,
+                    7 * stride + cellSize / 2f,
+                    cellSize,
+                    2,
+                    2,
+                ),
+            )
+
+            // The bottom row is reachable: the finger on row 7 gives the
+            // maximum anchor row (8 - height) for every height.
+            for (height in 1..3) {
+                assertEquals(
+                    Anchor(8 - height, 3),
+                    BoardGeometry.dragAnchorAt(
+                        3 * stride + cellSize / 2f,
+                        7 * stride + cellSize / 2f,
+                        cellSize,
+                        width = 1,
+                        height = height,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `dragAnchorAt rejects gaps, outside and negative points at two densities`() {
+        val referenceCell = BoardGeometry.cellSizeForWidth(
+            360f - 2 * BoardGeometry.EDGE_MARGIN_DP,
+        )
+        val narrowCell = BoardGeometry.cellSizeForWidth(
+            320f - 2 * BoardGeometry.EDGE_MARGIN_DP,
+        )
+        for (cellSize in listOf(referenceCell, narrowCell)) {
+            val side = BoardGeometry.boardSideDp(cellSize)
+
+            // A point inside a gap belongs to no cell, so no anchor.
+            assertNull(
+                BoardGeometry.dragAnchorAt(
+                    cellSize + BoardGeometry.CELL_GAP_DP / 2f, 0f, cellSize, 1, 1,
+                ),
+            )
+
+            // Outside the board: never an anchor. The outer right edge is
+            // not a cell, so it never becomes column 7 nor column 8
+            // (T10, AC-1); same for the outer bottom edge.
+            assertNull(BoardGeometry.dragAnchorAt(-1f, 0f, cellSize, 2, 2))
+            assertNull(BoardGeometry.dragAnchorAt(0f, -1f, cellSize, 2, 2))
+            assertNull(BoardGeometry.dragAnchorAt(side, 0f, cellSize, 2, 2))
+            assertNull(BoardGeometry.dragAnchorAt(0f, side, cellSize, 2, 2))
+
+            // Negative coordinates are never truncated toward zero: a
+            // point just left of the origin is outside, not column 0.
+            assertNull(BoardGeometry.dragAnchorAt(-0.5f, 100f, cellSize, 1, 1))
+            assertNull(BoardGeometry.dragAnchorAt(100f, -0.5f, cellSize, 1, 1))
+
+            // Just inside the outer right edge: column 7, clamped to the
+            // valid maximum for a 2-wide piece (column 6).
+            assertEquals(
+                Anchor(0, 6),
+                BoardGeometry.dragAnchorAt(side - 0.001f, 0f, cellSize, 2, 2),
+            )
+        }
     }
 }

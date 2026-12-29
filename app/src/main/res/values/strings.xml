@@ -40,4 +40,13 @@
     <string name="cell_occupied">occupied</string>
     <string name="cell_empty">empty</string>
     <string name="tray_slot_selected_description">Selected, slot %1$s: %2$s</string>
+
+    <!-- Semantics for tests and accessibility (T10): the drag preview
+         marks the piece silhouette, the candidate lines and the anchor
+         validity, so the instrumented tests do not depend on colors;
+         the error differs from a valid preview by shape and color. -->
+    <string name="preview_placeable">placeable</string>
+    <string name="preview_blocked">blocked</string>
+    <string name="preview_piece">piece</string>
+    <string name="preview_line">line</string>
 </resources>

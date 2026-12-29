@@ -1,5 +1,6 @@
 package dev.javiyt.blockgridrivals.app
 
+import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.Cell
 import kotlin.math.floor
@@ -80,6 +81,34 @@ object BoardGeometry {
         if (xDp - column * stride > cellSizeDp) return null
         if (yDp - row * stride > cellSizeDp) return null
         return Cell.of(row, column)
+    }
+
+    /**
+     * Anchor shown during a drag (docs/tasks/T10.md): the visual anchor
+     * is the top-left cell of the piece's bounding box, placed above the
+     * finger (the cell under the finger is the bottom-left of the box),
+     * so the piece is never hidden under the finger. Points in a gap or
+     * outside the board return `null` (same contract as [cellAt]:
+     * negative coordinates are never truncated toward zero). The result
+     * is clamped to the valid anchor range `0..8-width` × `0..8-height`,
+     * so the four corners and the bottom row stay reachable (T10 AC-1);
+     * the outer right edge is not a cell, so it never becomes column 8.
+     */
+    fun dragAnchorAt(
+        xDp: Float,
+        yDp: Float,
+        cellSizeDp: Float,
+        width: Int,
+        height: Int,
+    ): Anchor? {
+        val cell = cellAt(xDp, yDp, cellSizeDp) ?: return null
+        require(width in 1..Board.SIZE && height in 1..Board.SIZE) {
+            "piece ${width}x$height does not fit the board"
+        }
+        return Anchor(
+            row = (cell.row - height + 1).coerceIn(0, Board.SIZE - height),
+            column = cell.column.coerceIn(0, Board.SIZE - width),
+        )
     }
 
     /**
