@@ -1,6 +1,7 @@
 package dev.javiyt.blockgridrivals.app
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
@@ -9,10 +10,16 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.javiyt.blockgridrivals.engine.Anchor
+import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.Cell
 import dev.javiyt.blockgridrivals.engine.GamePhase
+import dev.javiyt.blockgridrivals.engine.PlayAction
+import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.newGame
+import dev.javiyt.blockgridrivals.engine.play
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -35,6 +42,12 @@ import org.junit.runner.RunWith
  * depend on colors. The marker words ("Selected", "Anchor",
  * "occupied", "empty") and the texts come from the single English
  * language of the app (norm of strings.xml, pending localization).
+ *
+ * The drag of docs/tasks/T10.md (issue #10) adds: the equivalence
+ * between tap and drag against an engine reference run, the invalid
+ * release that preserves the tray, the streak and the deal state, and
+ * the preview semantics (silhouette, candidate lines, validity) that
+ * keep the tests independent from colors.
  */
 @RunWith(AndroidJUnit4::class)
 class GameScreenTest {
@@ -162,6 +175,175 @@ class GameScreenTest {
         assertEquals(before, viewModel.state.value)
     }
 
+    @Test
+    fun equivalentTapAndDragProduceTheSameGame() {
+        // AC-1 (T10): tapping the anchor and dragging to the same
+        // anchor produce the same GameState — points, turn, tray,
+        // board occupancy, streak and deal state — against an engine
+        // reference run (reproducible data: seed 0).
+        val viewModel = GameViewModel(FixedSeedSource(0L))
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+        val initialTray = viewModel.state.value.deal.tray.pieces
+
+        // Reference: the engine plays pairV at anchor (3, 2) on seed 0.
+        val reference = play(
+            newGame(0L),
+            PlayAction(sessionId = 0L, turn = 0L, slot = 0, anchor = Anchor(3, 2)),
+        )
+        assertTrue(reference is PlayResult.Accepted)
+        val referenceState = (reference as PlayResult.Accepted).state
+
+        // Run 1: select A and tap the anchor (3, 2).
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_3_2").performClick()
+        val tapState = viewModel.state.value
+        assertEquals(referenceState, tapState)
+
+        // Run 2: restart the same seed (fixed source) and drag to the
+        // same anchor. pairV is 2 tall, so the finger lands on the cell
+        // below the anchor: cell (4, 2) shows the box at (3, 2).
+        viewModel.restart()
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        dragOnBoard(fromRow = 6, fromColumn = 4, toRow = 4, toColumn = 2)
+        val dragState = viewModel.state.value
+
+        // One drag produced exactly one action: the same game as the tap.
+        assertEquals("tap and drag must produce the same game", tapState, dragState)
+        assertEquals(referenceState, dragState)
+        // Concrete values: 2 points, turn 1, streak 0, the tray without
+        // slot A, the occupancy of pairV and the deal state untouched.
+        assertEquals(2L, dragState.points)
+        assertEquals(1L, dragState.turn)
+        assertEquals(0, dragState.streak)
+        val expectedTray = initialTray.mapIndexed { index, piece ->
+            if (index == 0) null else piece
+        }
+        assertEquals(expectedTray, dragState.deal.tray.pieces)
+        assertTrue(dragState.board.contains(Cell(3, 2)))
+        assertTrue(dragState.board.contains(Cell(4, 2)))
+        assertFalse(dragState.board.contains(Cell(2, 2)))
+        assertEquals(referenceState.deal.state, dragState.deal.state)
+        // The selection is cleared after an accepted drag (T09, point 2).
+        assertNotSlotSelected(0)
+    }
+
+    @Test
+    fun invalidDragReleasePreservesTrayStreakAndDealState() {
+        // AC-2 (T10): an invalid release preserves the tray, the streak
+        // and the deal state; the rejection is explained and the
+        // selection stays, like the rejected tap of T09.
+        val viewModel = GameViewModel(FixedSeedSource(0L))
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+
+        // Place pairV at (0, 0) by tap: it occupies (0, 0) and (1, 0).
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_0_0").performClick()
+        val before = viewModel.state.value
+        assertEquals(2L, before.points)
+
+        // Select B (trioH) and drag to the anchor (0, 0): the finger
+        // lands on cell (0, 0) (trioH is 1 tall). The box covers
+        // (0, 0), (0, 1) and (0, 2): (0, 0) is occupied, so the
+        // release is refused by the engine.
+        composeTestRule.onNodeWithTag("tray_slot_1").performClick()
+        dragOnBoard(fromRow = 5, fromColumn = 5, toRow = 0, toColumn = 0)
+
+        // The state was not modified: tray, streak and deal state
+        // preserved (the engine rejected without publishing).
+        val after = viewModel.state.value
+        assertEquals(before, after)
+        assertEquals(before.deal.tray.pieces, after.deal.tray.pieces)
+        assertEquals(before.streak, after.streak)
+        assertEquals(before.deal.state, after.deal.state)
+        // The rejection is explained and the selection stays (T09, p. 1).
+        composeTestRule.onNodeWithTag("rejection_message").assertIsDisplayed()
+        composeTestRule.onNodeWithText(OVERLAP_EXPLANATION).assertIsDisplayed()
+        assertSlotSelected(1)
+        // The release used exactly the anchor shown: it stays marked.
+        assertAnchorMarked(0, 0)
+    }
+
+    @Test
+    fun dragPreviewMarksSilhouetteLinesAndValidityWithoutColors() {
+        // AC-2c (T10): the preview marks the silhouette (inspect) and
+        // the candidate lines (resolve), and publishes the validity, so
+        // the tests do not depend on colors. Fixture: row 0 filled
+        // except (0, 5), (0, 6) and (0, 7); trioH at anchor (0, 5)
+        // completes the row.
+        val rowWithoutTail = Board.of((0 until 5).map { Cell(0, it) })
+        val gameState = newGame(0L).copy(board = rowWithoutTail)
+        composeTestRule.setContent {
+            MaterialTheme {
+                GameScreen(
+                    gameState = gameState,
+                    selectedSlot = 1, // B: trioH with seed 0.
+                    selectedAnchor = null,
+                    dragAnchor = Anchor(0, 5), // as if mid-drag.
+                    rejection = null,
+                    onSlotTap = {},
+                    onCellTap = { _, _ -> },
+                    onDragAnchorChange = {},
+                    onDragRelease = {},
+                    onDragAbort = {},
+                    onRestart = {},
+                )
+            }
+        }
+
+        // The silhouette: the three cells of trioH at (0, 5).
+        assertCellPreviewPiece(0, 5)
+        assertCellPreviewPiece(0, 6)
+        assertCellPreviewPiece(0, 7)
+        // The candidate line: the rest of the completed row 0.
+        assertCellCandidateLine(0, 0)
+        assertCellCandidateLine(0, 4)
+        // A cell outside the line and the silhouette stays clean.
+        assertCellClean(1, 0)
+        // The validity is published on the anchor: placeable here.
+        assertPreviewPlaceable(0, 5)
+    }
+
+    @Test
+    fun invalidDragPreviewMarksTheAnchorAsBlocked() {
+        // The error differs by shape and color (T10): an invalid
+        // preview marks the anchor as blocked. pairV (2 tall) at anchor
+        // (7, 7) goes off the board: inspect rejects it entirely and
+        // keeps only the in-bounds cells of the silhouette.
+        val gameState = newGame(0L)
+        composeTestRule.setContent {
+            MaterialTheme {
+                GameScreen(
+                    gameState = gameState,
+                    selectedSlot = 0, // A: pairV with seed 0.
+                    selectedAnchor = null,
+                    dragAnchor = Anchor(7, 7),
+                    rejection = null,
+                    onSlotTap = {},
+                    onCellTap = { _, _ -> },
+                    onDragAnchorChange = {},
+                    onDragRelease = {},
+                    onDragAbort = {},
+                    onRestart = {},
+                )
+            }
+        }
+
+        val anchorDescription = descriptionOf("cell_7_7")
+        assertTrue(
+            "the anchor (7, 7) should be marked and blocked, was: $anchorDescription",
+            anchorDescription.contains(ANCHOR_MARKER) &&
+                anchorDescription.contains(PREVIEW_BLOCKED_MARKER),
+        )
+        // The in-bounds silhouette cell keeps the piece marker.
+        assertTrue(anchorDescription.contains(PREVIEW_PIECE_MARKER))
+        // No candidate lines for an invalid preview.
+        assertCellClean(0, 0)
+    }
+
     // region Assertion helpers (tag + content description, no colors).
 
     /** The slot [slot] must carry the selection marker. */
@@ -213,6 +395,77 @@ class GameScreenTest {
         )
     }
 
+    /** The cell `(row, column)` is in the preview silhouette (T10). */
+    private fun assertCellPreviewPiece(row: Int, column: Int) {
+        val description = descriptionOf("cell_${row}_${column}")
+        assertTrue(
+            "cell ($row, $column) should be previewed as piece, was: $description",
+            description.contains(PREVIEW_PIECE_MARKER),
+        )
+    }
+
+    /** The cell `(row, column)` is in a candidate line (T10). */
+    private fun assertCellCandidateLine(row: Int, column: Int) {
+        val description = descriptionOf("cell_${row}_${column}")
+        assertTrue(
+            "cell ($row, $column) should be a candidate line, was: $description",
+            description.contains(PREVIEW_LINE_MARKER),
+        )
+    }
+
+    /** The cell `(row, column)` carries no preview marker (T10). */
+    private fun assertCellClean(row: Int, column: Int) {
+        val description = descriptionOf("cell_${row}_${column}")
+        assertFalse(
+            "cell ($row, $column) should be clean, was: $description",
+            description.contains(PREVIEW_PIECE_MARKER) ||
+                description.contains(PREVIEW_LINE_MARKER),
+        )
+    }
+
+    /** The anchor `(row, column)` is previewed as placeable (T10). */
+    private fun assertPreviewPlaceable(row: Int, column: Int) {
+        val description = descriptionOf("cell_${row}_${column}")
+        assertTrue(
+            "the anchor ($row, $column) should be placeable, was: $description",
+            description.contains(ANCHOR_MARKER) &&
+                description.contains(PREVIEW_PLACEABLE_MARKER),
+        )
+    }
+
+    /**
+     * Drags on the board from the center of cell (fromRow, fromColumn)
+     * to the center of cell (toRow, toColumn), in small steps so the
+     * drag detector exceeds its slop (T10). The coordinates are local to
+     * the grid node, the space where the drag computes the anchor.
+     */
+    private fun dragOnBoard(fromRow: Int, fromColumn: Int, toRow: Int, toColumn: Int) {
+        val grid = composeTestRule.onNodeWithTag("board_grid").fetchSemanticsNode()
+        val gridLeft = grid.boundsInRoot.left
+        val gridTop = grid.boundsInRoot.top
+
+        fun cellCenterLocal(row: Int, column: Int): Offset {
+            val bounds = composeTestRule.onNodeWithTag("cell_${row}_${column}")
+                .fetchSemanticsNode()
+                .boundsInRoot
+            return Offset(
+                (bounds.left + bounds.right) / 2f - gridLeft,
+                (bounds.top + bounds.bottom) / 2f - gridTop,
+            )
+        }
+
+        val start = cellCenterLocal(fromRow, fromColumn)
+        val end = cellCenterLocal(toRow, toColumn)
+        val steps = 6
+        val stepX = (end.x - start.x) / steps
+        val stepY = (end.y - start.y) / steps
+        composeTestRule.onNodeWithTag("board_grid").performTouchInput {
+            down(start)
+            repeat(steps) { moveBy(Offset(stepX, stepY)) }
+            up()
+        }
+    }
+
     /** Content description of the node with [testTag], joined as text. */
     private fun descriptionOf(testTag: String): String =
         composeTestRule.onNodeWithTag(testTag)
@@ -230,6 +483,12 @@ class GameScreenTest {
         const val ANCHOR_MARKER = "Anchor"
         const val OCCUPIED_MARKER = "occupied"
         const val EMPTY_MARKER = "empty"
+
+        /** Markers of the drag preview semantics (T10, strings.xml). */
+        const val PREVIEW_PLACEABLE_MARKER = "placeable"
+        const val PREVIEW_BLOCKED_MARKER = "blocked"
+        const val PREVIEW_PIECE_MARKER = "piece"
+        const val PREVIEW_LINE_MARKER = "line"
 
         /** English text of the overlap rejection (strings.xml). */
         const val OVERLAP_EXPLANATION = "The piece overlaps occupied cells."

@@ -1,7 +1,11 @@
 package dev.javiyt.blockgridrivals.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,11 +28,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -50,9 +58,23 @@ import dev.javiyt.blockgridrivals.engine.ShapeCatalog
 import dev.javiyt.blockgridrivals.engine.TRAY_SIZE
 import dev.javiyt.blockgridrivals.engine.inspect
 import dev.javiyt.blockgridrivals.engine.newGame
+import dev.javiyt.blockgridrivals.engine.resolve
 
 /** Value of a transient selection when nothing is selected. */
 const val NO_SELECTION: Int = -1
+
+/**
+ * Transient preview of the drag or of the marked anchor (T10): the
+ * silhouette from [inspect], the validity of the anchor and the
+ * candidate lines from [resolve] over the hypothetical board. Pure
+ * view data: it is never stored in the stable state nor persisted
+ * (docs/ARCHITECTURE.md).
+ */
+private data class BoardPreview(
+    val silhouette: Set<Cell>,
+    val valid: Boolean,
+    val candidateCells: Set<Cell>,
+)
 
 /** Gap (dp) between the header, the board and the tray. */
 private const val SECTION_GAP_DP = 8
@@ -75,6 +97,11 @@ private const val MINI_CELL_SIZE_DP = 12
  * view state: it explains why the last tap was refused and is never
  * stored in the stable state nor persisted. The container emits intents;
  * it never executes moves during a recomposition (docs/ARCHITECTURE.md).
+ *
+ * The drag anchor (docs/tasks/T10.md) is transient view state too: the
+ * anchor shown while the finger moves over the board. A drag is
+ * cancelled (anchor `null`) on release, on interruption, on a second
+ * pointer, on a size change or when the finger leaves the allowed area.
  */
 @Composable
 fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
@@ -82,6 +109,7 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
     var selectedSlot by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var selectedAnchorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var rejection by remember { mutableStateOf<PlayRejection?>(null) }
+    var dragAnchor by remember { mutableStateOf<Anchor?>(null) }
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
 
@@ -89,6 +117,7 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
         gameState = gameState,
         selectedSlot = selectedSlot,
         selectedAnchor = selectedAnchor,
+        dragAnchor = dragAnchor,
         rejection = rejection,
         onSlotTap = { slot ->
             // A new selection context (selecting another slot or
@@ -123,12 +152,47 @@ fun GameRoot(viewModel: GameViewModel, modifier: Modifier = Modifier) {
                 }
             }
         },
+        onDragAnchorChange = { anchor ->
+            // The finger moved: the preview shows this anchor (T10).
+            dragAnchor = anchor
+        },
+        onDragRelease = {
+            // Release uses exactly the anchor shown (T10): the same
+            // anchor the preview marked, through the serial submit. A
+            // cancelled drag (no anchor) submits nothing.
+            val anchor = dragAnchor
+            dragAnchor = null
+            if (anchor != null &&
+                gameState.phase == GamePhase.PLAYING &&
+                selectedSlot != NO_SELECTION
+            ) {
+                selectedAnchorPacked = anchor.row * Board.SIZE + anchor.column
+                val result = viewModel.submit(
+                    GameIntent.Place(slot = selectedSlot, anchor = anchor),
+                )
+                if (result is PlayResult.Accepted) {
+                    selectedSlot = NO_SELECTION
+                    selectedAnchorPacked = NO_SELECTION
+                    rejection = null
+                } else if (result is PlayResult.Rejected) {
+                    // The engine guard discarded a stale attempt: the
+                    // state is untouched and the reason is explained.
+                    rejection = result.reason
+                }
+            }
+        },
+        onDragAbort = {
+            // Interruption, second pointer, size change or leaving the
+            // allowed area: the drag is cancelled, nothing is submitted.
+            dragAnchor = null
+        },
         onRestart = {
             // «Another game»: full reset with a new session identity
             // (T09, point 3). The transient view state is cleared too.
             selectedSlot = NO_SELECTION
             selectedAnchorPacked = NO_SELECTION
             rejection = null
+            dragAnchor = null
             viewModel.restart()
         },
         modifier = modifier,
@@ -151,26 +215,61 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * At game over (docs/tasks/T09.md, points 2–3) the board is blocked by
  * the caller, the final score and «Another game» are shown, and a
  * rejected tap explains its reason through [rejection].
+ *
+ * The drag (docs/tasks/T10.md) adds [dragAnchor] and the drag
+ * callbacks: while a piece is selected, a drag on the grid moves the
+ * preview anchor and the release submits it through [onDragRelease].
+ * The preview (silhouette, validity and candidate lines) is computed
+ * here from the pure engine queries [inspect] and [resolve]; it is
+ * transient view data, never part of the stable state.
  */
 @Composable
 fun GameScreen(
     gameState: GameState,
     selectedSlot: Int,
     selectedAnchor: Anchor?,
+    dragAnchor: Anchor?,
     rejection: PlayRejection?,
     onSlotTap: (Int) -> Unit,
     onCellTap: (Int, Int) -> Unit,
+    onDragAnchorChange: (Anchor) -> Unit,
+    onDragRelease: () -> Unit,
+    onDragAbort: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Preview cells of the selected piece at the selected anchor: a pure
-    // query (no effect on the state). Empty when nothing is selected.
-    val previewCells: Set<Cell>? =
-        if (selectedSlot != NO_SELECTION && selectedAnchor != null) {
-            gameState.deal.tray.pieces.getOrNull(selectedSlot)?.let { piece ->
-                val shape = ShapeCatalog.byId(piece)
-                inspect(gameState.board, shape, selectedAnchor).cells.toSet()
+    // The piece of the selected slot, if any: the drag needs the shape
+    // to compute the anchor under the finger (T10).
+    val selectedShape: Shape? =
+        if (selectedSlot != NO_SELECTION) {
+            gameState.deal.tray.pieces.getOrNull(selectedSlot)?.let { ShapeCatalog.byId(it) }
+        } else {
+            null
+        }
+
+    // The anchor that drives the preview and the marker: a drag in
+    // progress wins over the marked anchor (T10).
+    val previewAnchor = dragAnchor ?: selectedAnchor
+
+    // Preview of the selected piece at the preview anchor: the
+    // silhouette and the validity come from inspect; the candidate
+    // lines come from resolve over the hypothetical board (T10).
+    // Both are pure queries without effect on the state.
+    val preview: BoardPreview? =
+        if (selectedShape != null && previewAnchor != null) {
+            val inspection = inspect(gameState.board, selectedShape, previewAnchor)
+            val valid = inspection.rejection == null
+            val silhouette = inspection.cells.toSet()
+            val candidateCells = if (valid) {
+                resolve(Board.of(gameState.board.occupied + silhouette)).clearedCells - silhouette
+            } else {
+                emptySet()
             }
+            BoardPreview(
+                silhouette = silhouette,
+                valid = valid,
+                candidateCells = candidateCells,
+            )
         } else {
             null
         }
@@ -192,9 +291,13 @@ fun GameScreen(
         ) {
             BoardGrid(
                 gameState = gameState,
-                previewCells = previewCells,
-                selectedAnchor = selectedAnchor,
+                preview = preview,
+                markedAnchor = previewAnchor,
+                selectedShape = selectedShape,
                 onCellTap = onCellTap,
+                onDragAnchorChange = onDragAnchorChange,
+                onDragRelease = onDragRelease,
+                onDragAbort = onDragAbort,
                 availableWidthDp = maxWidth.value,
                 availableHeightDp = maxHeight.value,
             )
@@ -269,38 +372,179 @@ private fun PointsHeader(gameState: GameState, modifier: Modifier) {
  * 8×8 grid with the single geometry of [BoardGeometry]: one cell side
  * for rows and columns (square cells), sized to fit the available area
  * (AC-2). Each cell carries its `cell_row_column` test tag; the
- * occupancy comes from [GameState.board]. The occupancy and the marked
- * anchor (docs/tasks/T09.md, point 1) are published as content
- * descriptions so the instrumented tests do not depend on colors.
+ * occupancy comes from [GameState.board]. The occupancy, the marked
+ * anchor (docs/tasks/T09.md, point 1) and the drag preview
+ * (docs/tasks/T10.md) are published as content descriptions so the
+ * instrumented tests do not depend on colors.
+ *
+ * The drag (docs/tasks/T10.md) lives here: while playing with a piece
+ * selected, a drag on the grid updates [onDragAnchorChange] with the
+ * anchor under the finger (the box shown above it), [onDragRelease]
+ * submits exactly the shown anchor and any interruption cancels it.
+ * The tap path (the clickable cells) stays independent: the drag
+ * detector never consumes the down, so a tap below the movement slop
+ * still reaches the cell (T10 distinguishes tap from drag by movement).
  */
 @Composable
 private fun BoardGrid(
     gameState: GameState,
-    previewCells: Set<Cell>?,
-    selectedAnchor: Anchor?,
+    preview: BoardPreview?,
+    markedAnchor: Anchor?,
+    selectedShape: Shape?,
     onCellTap: (Int, Int) -> Unit,
+    onDragAnchorChange: (Anchor) -> Unit,
+    onDragRelease: () -> Unit,
+    onDragAbort: () -> Unit,
     availableWidthDp: Float,
     availableHeightDp: Float,
 ) {
-    val cellSize = BoardGeometry.cellSizeFor(availableWidthDp, availableHeightDp).dp
+    val cellSizeDp = BoardGeometry.cellSizeFor(availableWidthDp, availableHeightDp)
+    val cellSize = cellSizeDp.dp
     val gap = BoardGeometry.CELL_GAP_DP.dp
     val boardDescription = stringResource(R.string.board_description)
+
+    // Fresh callbacks without restarting the gesture: the drag runs in
+    // a pointerInput block that only restarts on key changes.
+    val currentOnDragAnchorChange by rememberUpdatedState(onDragAnchorChange)
+    val currentOnDragRelease by rememberUpdatedState(onDragRelease)
+    val currentOnDragAbort by rememberUpdatedState(onDragAbort)
+    val density = LocalDensity.current.density
+
+    // The drag is active only while playing with a piece selected
+    // (T10): the tap control stays independent.
+    val dragEnabled = selectedShape != null && gameState.phase == GamePhase.PLAYING
+
+    // A second pointer cancels the drag in progress (T10 cancellation
+    // rules); the flag also stops the detector from updating the anchor
+    // until the next drag starts.
+    val secondPointerCancel = remember { mutableStateOf(false) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .semantics { contentDescription = boardDescription },
+            .testTag("board_grid")
+            .semantics { contentDescription = boardDescription }
+            .then(
+                if (dragEnabled && selectedShape != null) {
+                    val shape = selectedShape
+                    Modifier.pointerInput(shape.id, cellSizeDp) {
+                        var gestureCancelled = false
+                        try {
+                            detectDragGestures(
+                                onDragStart = {
+                                    gestureCancelled = false
+                                    secondPointerCancel.value = false
+                                },
+                                onDrag = { change, _ ->
+                                    if (!gestureCancelled && !secondPointerCancel.value) {
+                                        // The pointer position is in the
+                                        // grid's local space (px): convert
+                                        // to dp, the space of BoardGeometry.
+                                        val side = BoardGeometry.boardSideDp(cellSizeDp)
+                                        val xDp = change.position.x / density
+                                        val yDp = change.position.y / density
+                                        if (xDp < 0f || yDp < 0f || xDp >= side || yDp >= side) {
+                                            // The finger left the allowed
+                                            // area: cancel the drag (T10).
+                                            gestureCancelled = true
+                                            currentOnDragAbort()
+                                        } else {
+                                            val anchor = BoardGeometry.dragAnchorAt(
+                                                xDp = xDp,
+                                                yDp = yDp,
+                                                cellSizeDp = cellSizeDp,
+                                                width = shape.width,
+                                                height = shape.height,
+                                            )
+                                            // null = gap: keep the last
+                                            // anchor shown (T10).
+                                            if (anchor != null) {
+                                                currentOnDragAnchorChange(anchor)
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (gestureCancelled || secondPointerCancel.value) {
+                                        currentOnDragAbort()
+                                    } else {
+                                        // Release: submit the shown anchor.
+                                        currentOnDragRelease()
+                                    }
+                                },
+                                onDragCancel = {
+                                    // The system interrupted the gesture:
+                                    // cancel, never submit (T10).
+                                    gestureCancelled = true
+                                    currentOnDragAbort()
+                                },
+                            )
+                        } finally {
+                            // The block restarted (size or selection
+                            // change) or the scope was disposed: no drag
+                            // survives it (T10 cancellation rules).
+                            currentOnDragAbort()
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (dragEnabled) {
+                    Modifier.pointerInput(Unit) {
+                        // Watcher: a second pointer cancels the drag in
+                        // progress (T10 cancellation rules). It never
+                        // consumes events, so taps are unaffected.
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.any {
+                                        it.id != first.id &&
+                                            it.changedToDownIgnoreConsumed()
+                                    }
+                                ) {
+                                    secondPointerCancel.value = true
+                                    currentOnDragAbort()
+                                    break
+                                }
+                                if (event.changes.all { !it.pressed }) break
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         repeat(Board.SIZE) { row ->
             Row {
                 repeat(Board.SIZE) { column ->
                     val cell = Cell(row, column)
-                    val isAnchor = selectedAnchor != null &&
-                        selectedAnchor.row == row && selectedAnchor.column == column
+                    val isAnchor = markedAnchor != null &&
+                        markedAnchor.row == row && markedAnchor.column == column
+                    val inSilhouette = preview?.silhouette?.contains(cell) == true
+                    val inCandidateLine = preview?.candidateCells?.contains(cell) == true
+                    // The error differs by shape and color (T10): an
+                    // invalid silhouette is outlined in the error color,
+                    // a valid one is filled; candidate lines use a third
+                    // fill so the three states stay distinguishable.
                     val color = when {
-                        previewCells?.contains(cell) == true -> MaterialTheme.colorScheme.tertiary
+                        inSilhouette && preview?.valid == true -> MaterialTheme.colorScheme.tertiary
+                        inSilhouette -> MaterialTheme.colorScheme.error
+                        inCandidateLine -> MaterialTheme.colorScheme.secondaryContainer
                         gameState.board.contains(cell) -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                    val outline = if (inSilhouette && preview?.valid == false) {
+                        Modifier.border(
+                            2.dp,
+                            MaterialTheme.colorScheme.onError,
+                            RoundedCornerShape(2.dp),
+                        )
+                    } else {
+                        Modifier
                     }
                     val occupancy = stringResource(
                         if (gameState.board.contains(cell)) {
@@ -309,7 +553,11 @@ private fun BoardGrid(
                             R.string.cell_empty
                         },
                     )
-                    val cellDescription = stringResource(
+                    // Preview markers (T10): the validity on the anchor,
+                    // the silhouette and the candidate lines per cell, so
+                    // the tests do not depend on colors.
+                    val parts = ArrayList<String>(3)
+                    parts += stringResource(
                         if (isAnchor) {
                             R.string.cell_anchor_description
                         } else {
@@ -319,10 +567,27 @@ private fun BoardGrid(
                         column,
                         occupancy,
                     )
+                    if (isAnchor && preview != null) {
+                        parts += stringResource(
+                            if (preview.valid) {
+                                R.string.preview_placeable
+                            } else {
+                                R.string.preview_blocked
+                            },
+                        )
+                    }
+                    if (inSilhouette) {
+                        parts += stringResource(R.string.preview_piece)
+                    }
+                    if (inCandidateLine) {
+                        parts += stringResource(R.string.preview_line)
+                    }
+                    val cellDescription = parts.joinToString(", ")
                     Box(
                         modifier = Modifier
                             .size(cellSize)
                             .background(color = color, shape = RoundedCornerShape(2.dp))
+                            .then(outline)
                             .clickable { onCellTap(row, column) }
                             .semantics { contentDescription = cellDescription }
                             .testTag("cell_${row}_${column}"),
@@ -444,9 +709,13 @@ private fun PreviewSurface(gameState: GameState) {
                 gameState = gameState,
                 selectedSlot = NO_SELECTION,
                 selectedAnchor = null,
+                dragAnchor = null,
                 rejection = null,
                 onSlotTap = {},
                 onCellTap = { _, _ -> },
+                onDragAnchorChange = {},
+                onDragRelease = {},
+                onDragAbort = {},
                 onRestart = {},
             )
         }
