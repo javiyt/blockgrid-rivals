@@ -49,4 +49,35 @@
     <string name="preview_blocked">blocked</string>
     <string name="preview_piece">piece</string>
     <string name="preview_line">line</string>
+
+    <!-- Home screen (T15, point 1): Free, Adventure and the Daily
+         entry reserved for T19 (visible but disabled, no logic). -->
+    <string name="home_free">Free</string>
+    <string name="home_adventure">Adventure</string>
+    <string name="home_daily">Daily</string>
+    <string name="daily_coming_soon">coming soon</string>
+    <string name="campaign_unavailable">Adventure is unavailable right now.</string>
+
+    <!-- Chapter map (T15, point 2): panels with the chapter names of
+         docs/RULES.md (the JSON only carries the number), the tile
+         states and the goals shown before entering. -->
+    <string name="adventure_title">Adventure</string>
+    <string name="chapter_title">Chapter %1$d — %2$s</string>
+    <string name="chapter_title_generic">Chapter %1$d</string>
+    <string name="chapter_name_1">Dawn</string>
+    <string name="chapter_name_2">Garden</string>
+    <string name="chapter_name_3">Observatory</string>
+    <string name="chapter_name_unknown">Unknown</string>
+    <string name="level_state_open">open</string>
+    <string name="level_state_completed">completed</string>
+    <string name="level_state_blocked">blocked</string>
+    <string name="level_tile_description">Level %1$s, chapter %2$d: %3$s</string>
+    <string name="level_tile_blocked_description">Level %1$s, chapter %2$d: blocked. Complete %3$s to open</string>
+    <string name="level_blocked_requirement">Complete %1$s to open</string>
+    <string name="level_detail_title">Level %1$s</string>
+    <string name="goal_lines">Lines: %1$d</string>
+    <string name="goal_gems">Gems: %1$d</string>
+    <string name="best_score">Best score: %1$d</string>
+    <string name="level_play">Play</string>
+    <string name="level_detail_close">Close</string>
 </resources>
