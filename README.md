@@ -32,17 +32,38 @@ yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 
 Alternativa: Android Studio instala el SDK y acepta licencias desde su interfaz. No se necesita Android Studio para compilar ni para ejecutar pruebas.
 
-Clon limpio y verificación (desde la raíz del repositorio; el wrapper es ejecutable y no requiere Gradle previo):
+Clon limpio y verificación (el script se puede invocar desde cualquier directorio; el wrapper es ejecutable y no requiere Gradle previo):
 
 ```sh
 git clone https://github.com/javiyt/blockgrid-rivals.git && cd blockgrid-rivals
-./gradlew :engine:test :app:assembleDebug :app:lintDebug
+./scripts/check.sh
 python3 content/validate_levels.py
 ```
+
+`./scripts/check.sh` ejecuta en este orden `:engine:test`, `:app:testDebugUnitTest`, `:app:lintDebug` y `:app:assembleDebug`, y se detiene en el primer error con código de salida distinto de cero. Es la misma lista de tareas que ejecuta el workflow `Android CI` de GitHub Actions (T02).
 
 El APK de depuración se genera en `app/build/outputs/apk/debug/app-debug.apk`. `local.properties` (con `sdk.dir=...`) y los builds quedan excluidos por `.gitignore`, igual que claves y keystores.
 
 Para instalar en un dispositivo o emulador: `./gradlew :app:installDebug` (se requiere ADB y un dispositivo conectado).
+
+## Verificación y CI
+
+La verificación reproducible vive en `scripts/check.sh`: ejecuta las pruebas JVM de ambos módulos (`:engine:test`, `:app:testDebugUnitTest`), el lint de debug y la compilación del APK de depuración, y falla ante el primer error. El workflow `Android CI` ejecuta ese mismo script, de modo que local y CI comparten una única lista de tareas.
+
+El workflow se dispara en cada `pull_request` y en cada `push` a `main`, y también de forma manual (`workflow_dispatch`). Configura caché de Gradle (la clave incluye la versión del wrapper y los `build.gradle.kts`/catálogo de versiones), cancela ejecuciones antiguas de la misma rama, tiene un límite de 30 minutos y usa solo permisos de lectura (`permissions: contents: read`).
+
+**Repetir una ejecución sin secretos**: desde la pestaña Actions de GitHub, abre el run fallido y usa «Re-run jobs», o dispara `Android CI` manualmente con `workflow_dispatch`. No hace falta ningún token ni secreto en el repositorio; el workflow solo lee el contenido (`contents: read`) y no publica ni despliega nada.
+
+**Diagnóstico de fallos**: cuando el job de CI falla, adjunta como artefacto `verification-reports` los informes de test (XML/HTML) de ambos módulos y los informes de lint. En local, la traza de Gradle señala la tarea y el test fallidos; los informes quedan en `engine/build/reports/tests` y `app/build/reports`.
+
+**Fallo de entorno frente a fallo de código**:
+
+- `SDK location not found` o «Failed to find target with hash string 'android-34'»: falta el SDK de Android. Instala `platforms;android-34` y `build-tools;34.0.0` (sección anterior) o define `ANDROID_HOME`/`local.properties` con `sdk.dir=...`.
+- Errores de toolchain («Could not determine java version», «Inconsistent JVM-target compatibility»): el JDK activo no es 21. Exporta `JAVA_HOME` apuntando a un OpenJDK 21.
+- `Could not resolve ...` o descargas muy lentas: problema de red o de repositorios en la primera ejecución; en CI la caché de Gradle evita repetir las descargas.
+- fallos con traza sobre código fuente (aserciones de tests, reglas de lint): son fallos de código; repara el código, no el entorno.
+
+Nota: `:app` todavía no tiene pruebas unitarias (se añaden en tareas posteriores); `:app:testDebugUnitTest` pasa en vacío por ahora y no debe interpretarse como señal de comportamiento de la app.
 
 ## Duelo local
 

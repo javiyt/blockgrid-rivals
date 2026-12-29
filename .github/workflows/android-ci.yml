@@ -6,6 +6,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -23,9 +26,41 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Build, test and lint
+      # Caché de Gradle: la clave incluye el hash del wrapper (codifica la versión
+      # de Gradle 8.9), del catálogo de versiones y de todos los build.gradle.kts,
+      # de modo que una segunda ejecución en la misma rama reutiliza la caché.
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # Paridad local/CI (T02): el job ejecuta el mismo script que se usa en local,
+      # scripts/check.sh, con las cuatro tareas :engine:test :app:testDebugUnitTest
+      # :app:lintDebug :app:assembleDebug en el mismo orden.
+      - name: Verify (tests, lint and debug APK)
         run: |
           # local.properties (sdk.dir máquina-local) no debe aplicarse en el runner;
           # AGP resuelve el SDK vía ANDROID_HOME (preinstalado en ubuntu-latest).
           rm -f local.properties
-          ./gradlew --no-daemon :engine:test :app:assembleDebug :app:lintDebug
+          chmod +x scripts/check.sh
+          ./scripts/check.sh
+
+      # Diagnóstico (T02): informes de test (XML/HTML) y lint cuando el job falla.
+      - name: Upload test and lint reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-reports
+          path: |
+            engine/build/reports/tests
+            engine/build/test-results
+            app/build/reports/tests
+            app/build/test-results
+            app/build/reports/lint-results-*
+          if-no-files-found: ignore
+          retention-days: 7
