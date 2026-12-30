@@ -177,4 +177,30 @@
     <string name="tutorial_success_gems">Gems collected: %1$d</string>
     <string name="tutorial_failure">The pieces are exhausted.</string>
     <string name="tutorial_complete">Tutorial complete!</string>
+
+    <!-- Accessible controls without dragging (T23): the streak line of
+         the header, the description of the pieces for screen readers
+         (catalog name, box dimensions and occupancy pattern), the
+         goals summary of the campaign HUD, the cursor position and its
+         controls (the touch alternative to the arrow keys and the
+         d-pad) and the single live summary of the confirmed actions —
+         one announcement per accepted or rejected placement, never one
+         per cursor move (AC-3). The rejection texts are reused from
+         T09. The texts follow the single English language of the repo
+         (norm of this file, pending localization). -->
+    <string name="streak_label">Streak: %1$d</string>
+    <string name="piece_description">%1$s, %2$d by %3$d, pattern %4$s</string>
+    <string name="campaign_hud_description">Goals: %1$d lines and %2$d gems pending. Batches left: %3$d</string>
+    <string name="cursor_position_description">Cursor at row %1$d, column %2$d</string>
+    <string name="cursor_move_up">Move cursor up</string>
+    <string name="cursor_move_down">Move cursor down</string>
+    <string name="cursor_move_left">Move cursor left</string>
+    <string name="cursor_move_right">Move cursor right</string>
+    <string name="cursor_confirm">Place the piece at the cursor</string>
+    <string name="cursor_glyph_up">↑</string>
+    <string name="cursor_glyph_down">↓</string>
+    <string name="cursor_glyph_left">←</string>
+    <string name="cursor_glyph_right">→</string>
+    <string name="cursor_glyph_confirm">✓</string>
+    <string name="action_summary_placed">Placed. Points: %1$d. Turn: %2$d. Streak: %3$d</string>
 </resources>

@@ -236,6 +236,38 @@ class ThemeTest {
 
     // endregion
 
+    // region Cursor controls (docs/tasks/T23.md, AC-5: 48 dp targets
+    // and the measured pairs of the new controls; no palette change).
+
+    @Test
+    fun `the cursor controls keep the measured contrast and the 48 dp target`() {
+        // AC-5 of docs/tasks/T23.md (issue #23): the arrows are outlined
+        // buttons (ivory border and glyph over the ink background) and
+        // the confirmation is filled amber with ink. Every pair is
+        // measured against the WCAG AA thresholds — 3:1 for the
+        // graphical targets (2.5.5) and 4.5:1 for their glyphs (text).
+        // Ivory glyph/border over the ink background: 13.58 measured.
+        assertTrue(contrastRatio(BlockGridPalette.IVORY, BlockGridPalette.INK) >= 3.0)
+        // Amber fill over the ink background: 10.12 measured (graphic).
+        assertTrue(contrastRatio(BlockGridPalette.AMBER, BlockGridPalette.INK) >= 3.0)
+        // Ink glyph over the amber fill: 10.12 measured (text).
+        assertTrue(contrastRatio(BlockGridPalette.INK, BlockGridPalette.AMBER) >= 4.5)
+
+        // The target size: 48 dp (WCAG 2.5.5), and the 64 cells keep
+        // the T08/T10 geometry — the cursor replaces the cell target,
+        // it does not enlarge it: the reference cell (41.25 dp at
+        // 360 dp of width) stays below the control size.
+        assertTrue(MIN_CONTROL_SIZE_DP >= 48f)
+        val referenceCell =
+            BoardGeometry.cellSizeForWidth(360f - 2 * BoardGeometry.EDGE_MARGIN_DP)
+        assertTrue(
+            "the reference cell stays below the control size: the cursor does not enlarge the cells",
+            referenceCell < MIN_CONTROL_SIZE_DP,
+        )
+    }
+
+    // endregion
+
     private companion object {
         /** Parses `#RRGGBB` into an opaque [Color] (test helper). */
         fun parseHex(hex: String): Color {

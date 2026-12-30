@@ -96,7 +96,7 @@ class BoardGeometryTest {
             for (column in 0 until Board.SIZE) {
                 val x = column * stride + cellSize / 2f
                 val y = row * stride + cellSize / 2f
-                assertEquals(Cell.of(row, column), BoardGeometry.cellAt(x, y, cellSize))
+                assertEquals(Cell(row, column), BoardGeometry.cellAt(x, y, cellSize))
             }
         }
 
@@ -245,6 +245,54 @@ class BoardGeometryTest {
                 Anchor(0, 6),
                 BoardGeometry.dragAnchorAt(side - 0.001f, 0f, cellSize, 2, 2),
             )
+        }
+    }
+
+    @Test
+    fun `anchorForCursor clamps the box at the four edges and keeps the corners reachable`() {
+        // AC-3/AC-5 of docs/tasks/T23.md (issue #23): the cursor cell
+        // is the desired top-left of the box, clamped to the valid
+        // range 0..8-width × 0..8-height — the same convention as
+        // dragAnchorAt. The cursor itself stays 0..7 on both axes;
+        // the clamp keeps the box on the board at the four edges.
+
+        // The origin: a 2x2 box at (0, 0) anchors at (0, 0); the dot
+        // at the far corner reaches (7, 7).
+        assertEquals(Anchor(0, 0), BoardGeometry.anchorForCursor(Cell(0, 0), 2, 2))
+        assertEquals(Anchor(7, 7), BoardGeometry.anchorForCursor(Cell(7, 7), 1, 1))
+
+        // The far corner: a 2x2 box at (7, 7) clamps to (6, 6) — the
+        // bottom-right corner of the board stays reachable.
+        assertEquals(Anchor(6, 6), BoardGeometry.anchorForCursor(Cell(7, 7), 2, 2))
+
+        // The four edges: a 4-wide bar at column 7 clamps to column 4
+        // (8 - 4); a 3-tall trio at row 7 clamps to row 5 (8 - 3).
+        assertEquals(Anchor(3, 4), BoardGeometry.anchorForCursor(Cell(3, 7), width = 4, height = 1))
+        assertEquals(Anchor(5, 2), BoardGeometry.anchorForCursor(Cell(7, 2), width = 1, height = 3))
+        // The left and top edges keep the cursor as the anchor.
+        assertEquals(Anchor(2, 0), BoardGeometry.anchorForCursor(Cell(2, 0), width = 3, height = 2))
+        assertEquals(Anchor(0, 5), BoardGeometry.anchorForCursor(Cell(0, 5), width = 2, height = 1))
+
+        // Every cursor cell of every piece shape stays on the board:
+        // the clamp never produces an anchor outside the valid range
+        // for widths 1..4 and heights 1..3 (the catalog box range).
+        for (width in 1..4) {
+            for (height in 1..3) {
+                for (row in 0 until Board.SIZE) {
+                    for (column in 0 until Board.SIZE) {
+                        val anchor =
+                            BoardGeometry.anchorForCursor(Cell(row, column), width, height)
+                        assertTrue(
+                            "row of a $width×$height box at ($row, $column)",
+                            anchor.row in 0..(Board.SIZE - height),
+                        )
+                        assertTrue(
+                            "column of a $width×$height box at ($row, $column)",
+                            anchor.column in 0..(Board.SIZE - width),
+                        )
+                    }
+                }
+            }
         }
     }
 }
