@@ -357,6 +357,34 @@ class SaveValidatorTest {
                 validFree().copy(preferences = mapOf(SaveSchema.PREF_SOUND to "maybe")),
             ) is SaveValidation.Corrupted,
         )
+        // T24 (docs/tasks/T24.md): every preference is an optional
+        // boolean, so the boolean check applies to the new feedback
+        // keys too — only "true" and "false" are valid values.
+        listOf(
+            SaveSchema.PREF_EFFECTS to "yes",
+            SaveSchema.PREF_VIBRATION to "1",
+            SaveSchema.PREF_REDUCED_MOTION to "",
+        ).forEach { (key, value) ->
+            assertTrue(
+                "preference $key=$value must be Corrupted",
+                SaveValidator.validate(validFree().copy(preferences = mapOf(key to value))) is
+                    SaveValidation.Corrupted,
+            )
+        }
+        // The four T24 keys are valid booleans: the document validates.
+        assertTrue(
+            "a document with the four feedback preferences must be valid",
+            SaveValidator.validate(
+                validFree().copy(
+                    preferences = mapOf(
+                        SaveSchema.PREF_EFFECTS to "true",
+                        SaveSchema.PREF_SOUND to "false",
+                        SaveSchema.PREF_VIBRATION to "true",
+                        SaveSchema.PREF_REDUCED_MOTION to "false",
+                    ),
+                ),
+            ) is SaveValidation.Success,
+        )
     }
 
     @Test

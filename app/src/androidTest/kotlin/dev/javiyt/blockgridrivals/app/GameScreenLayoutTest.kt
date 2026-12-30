@@ -99,19 +99,38 @@ class GameScreenLayoutTest {
         // Activity; if the device does not honor it the test is
         // skipped, never failed (the JVM [ThemeTest] locks the decision
         // function at every acceptance resolution).
-        setPlayingContent()
+        //
+        // The rotation recreates the Activity (the manifest does not
+        // keep it across the configuration change) and the rule
+        // accepts a single setContent per test, so the orientation is
+        // requested first and the content is set once the landscape
+        // instance is the current one: setting it before the rotation
+        // would leave the assertions against a destroyed hierarchy
+        // (the rule reports «No compose hierarchies found»). The
+        // wait also requires the new Activity instance, so a device
+        // that flips the configuration without recreating (or does not
+        // rotate at all) skips the test instead of failing it.
+        val original = composeTestRule.activity
         composeTestRule.runOnUiThread {
-            composeTestRule.activity.requestedOrientation =
+            original.requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
         val rotated = runCatching {
             composeTestRule.waitUntil(timeoutMillis = 3_000) {
-                composeTestRule.activity.resources.configuration.orientation ==
-                    Configuration.ORIENTATION_LANDSCAPE
+                val current =
+                    runCatching { composeTestRule.activity }.getOrNull()
+                current != null &&
+                    current !== original &&
+                    current.resources.configuration.orientation ==
+                        Configuration.ORIENTATION_LANDSCAPE
             }
         }.isSuccess
         Assume.assumeTrue("the device did not rotate to landscape", rotated)
 
+        // The single allowed setContent now lands on the recreated
+        // landscape Activity.
+        setPlayingContent()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("board_grid").assertIsDisplayed()
         composeTestRule.onNodeWithTag("tray_slot_0").assertIsDisplayed()
         val board = composeTestRule.onNodeWithTag("board_grid")

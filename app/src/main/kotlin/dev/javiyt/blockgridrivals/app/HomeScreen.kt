@@ -55,6 +55,12 @@ import dev.javiyt.blockgridrivals.R
  * the stamps are win data, not catalog data — so it stays available
  * even when the catalog is broken (the gallery then explains the
  * catalog error, like Adventure does here).
+ *
+ * T24 (docs/tasks/T24.md) adds the Settings entry: the four
+ * independent feedback switches (effects, sound, vibration and reduced
+ * motion). The entry needs no catalog and no store to be reachable —
+ * the switches are document-level data applied from memory — so it
+ * stays available always, like Rewards and Tutorial.
  */
 @Composable
 fun HomeScreen(
@@ -86,6 +92,8 @@ fun HomeScreen(
      * and the only persisted record is whether it was already offered.
      */
     onTutorial: () -> Unit = {},
+    /** Opens the feedback settings of docs/tasks/T24.md (T24). */
+    onSettings: () -> Unit = {},
     /** Why the saved game could not be offered; `null` when clean (AC-8). */
     saveIssue: SaveIssue? = null,
     /** The explicit reset of a corrupted save (AC-8). */
@@ -237,6 +245,16 @@ fun HomeScreen(
             modifier = Modifier.testTag("home_tutorial"),
         ) {
             Text(text = stringResource(R.string.home_tutorial))
+        }
+        Spacer(Modifier.height(12.dp))
+        // The feedback settings (T24): the four independent switches of
+        // effects, sound, vibration and reduced motion. The entry needs
+        // no catalog, like Rewards and Tutorial.
+        Button(
+            onClick = onSettings,
+            modifier = Modifier.testTag("home_settings"),
+        ) {
+            Text(text = stringResource(R.string.home_settings))
         }
     }
 

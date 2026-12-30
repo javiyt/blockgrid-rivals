@@ -1,6 +1,8 @@
 package dev.javiyt.blockgridrivals.app
 
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,16 +43,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -57,8 +64,10 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -81,6 +90,8 @@ import dev.javiyt.blockgridrivals.engine.inspect
 import dev.javiyt.blockgridrivals.engine.mirrored
 import dev.javiyt.blockgridrivals.engine.newGame
 import dev.javiyt.blockgridrivals.engine.resolve
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** Value of a transient selection when nothing is selected. */
 const val NO_SELECTION: Int = -1
@@ -128,6 +139,19 @@ private const val TRAY_SLOT_SIZE_DP = 72
 private const val MINI_CELL_SIZE_DP = 12
 
 /**
+ * Frames the end-panel focus request (T23, AC-6) waits for the
+ * attachment of its focus node: the panel is composed with the phase
+ * flip, but the attachment of the button that carries the
+ * [FocusRequester] can lag the effect by one or more frames (the test
+ * clock defers effects to frames and slow compositions defer the
+ * attachment), and requesting focus on an unattached requester throws
+ * «FocusRequester is not initialized». The budget bounds the wait so
+ * a panel that never attaches — off screen, nothing to focus — is
+ * never an error nor a hang.
+ */
+private const val END_PANEL_FOCUS_FRAME_BUDGET: Int = 4
+
+/**
  * Container with state (docs/tasks/T08.md, point 1): it observes the
  * single [GameViewModel.state] and keeps the transient selection (slot
  * and anchor) as view state, never in the stable [GameState] nor
@@ -167,12 +191,25 @@ private const val MINI_CELL_SIZE_DP = 12
  * `ON_STOP`, never persisted (AC-8). The confirmation reuses the tap
  * path — the same anchor and the same intent as tapping the cell — so
  * the cursor and the tap produce the identical game (AC-2).
+ *
+ * T24 (docs/tasks/T24.md) adds the feedback container: [GameViewModel.settings]
+ * is observed and the accepted placements emit their feedback once
+ * through a single emitter — the transient [ClearFeedback] event for
+ * the board (the flash and the points indicator), the system haptic
+ * response and the short tone — each behind its own switch (AC-3).
+ * The event is view state like the selection: it is cleared on
+ * `ON_STOP` and on a restart, so a pause nor a reset never replays it
+ * (AC-1), and a new accepted move replaces it (AC-1b). The [sound]
+ * channel is injected ([NoGameSound] by default), so the existing call
+ * sites keep compiling.
  */
 @Composable
 fun GameRoot(
     viewModel: GameViewModel,
     onBackToMap: () -> Unit = {},
     onNextLevel: (String) -> Unit = {},
+    /** The audio channel of the feedback (T24); soundless by default. */
+    sound: GameSound = NoGameSound,
     modifier: Modifier = Modifier,
 ) {
     val gameState by viewModel.state.collectAsState()
@@ -187,6 +224,13 @@ fun GameRoot(
     // action — both transient view state, never persisted.
     var cursorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var lastAction by remember { mutableStateOf<LastAction?>(null) }
+    // T24: the transient feedback event of the last accepted move that
+    // cleared lines and the feedback preferences of the user — the
+    // event is view state (never persisted), the preferences are
+    // document-level data of the ViewModel (docs/tasks/T24.md).
+    var clearFeedback by remember { mutableStateOf<ClearFeedback?>(null) }
+    val settings by viewModel.settings.collectAsState()
+    val hapticFeedback = LocalHapticFeedback.current
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
 
@@ -206,10 +250,55 @@ fun GameRoot(
                 // state too — going to the background cancels them.
                 cursorPacked = NO_SELECTION
                 lastAction = null
+                // T24 (AC-1): the feedback event is view state too —
+                // resuming never replays the effect of the move.
+                clearFeedback = null
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // T24 (AC-1b): the single emitter of the feedback — the tap and
+    // the drag paths call this on the accepted branch, never the
+    // recomposition, so one accepted move produces exactly one
+    // response and fast play replaces the event instead of stacking
+    // them (AC-3). Each channel respects its own switch (AC-2/AC-3):
+    // with all of them off the game plays the same, without audio nor
+    // vibration, and reduced motion keeps the points information as an
+    // instant visual (the board renders it statically).
+    val emitMoveFeedback: (PlayResult.Accepted) -> Unit = { result ->
+        val delta = result.delta
+        if (settings.effects && delta.clearedCells.isNotEmpty()) {
+            // The visual delta travels separately from the stable state
+            // (docs/ARCHITECTURE.md): the event carries the cleared
+            // union and the points of this move, keyed by its turn.
+            clearFeedback = ClearFeedback(
+                id = result.state.turn.toInt(),
+                clearedCells = delta.clearedCells,
+                points = delta.pointsEarned,
+                lines = delta.completedLines,
+            )
+        }
+        if (settings.vibration) {
+            // The system haptic response (T24, point 2): no permission,
+            // a no-op on devices without a vibrator; the clear is a
+            // stronger response than the placement.
+            hapticFeedback.performHapticFeedback(
+                if (delta.clearedCells.isNotEmpty()) {
+                    HapticFeedbackType.LongPress
+                } else {
+                    HapticFeedbackType.TextHandleMove
+                },
+            )
+        }
+        if (settings.sound) {
+            if (delta.clearedCells.isNotEmpty()) {
+                sound.playClear()
+            } else {
+                sound.playPlace()
+            }
+        }
     }
 
     // The successor of the campaign level (T16, point 2): the model
@@ -262,6 +351,18 @@ fun GameRoot(
             cursorPacked = NO_SELECTION
         },
         lastAction = lastAction,
+        // T24: the transient feedback event and the feedback
+        // preferences; the sound and the haptics are consumed in this
+        // container, the board renders the visual event.
+        clearFeedback = clearFeedback,
+        settings = settings,
+        onClearFeedbackFinished = { finishedId ->
+            // Only the event the indicator finished is removed: a
+            // stale completion never clears a newer event (AC-1b).
+            if (clearFeedback?.id == finishedId) {
+                clearFeedback = null
+            }
+        },
         onSlotTap = { slot ->
             // A new selection context (selecting another slot or
             // cancelling) clears the transient rejection and the marked
@@ -304,6 +405,10 @@ fun GameRoot(
                         streak = placed.streak,
                         rejection = null,
                     )
+                    // T24: one feedback response per accepted move
+                    // (AC-1b) — the single emitter, never the
+                    // recomposition.
+                    emitMoveFeedback(result)
                 } else if (result is PlayResult.Rejected) {
                     // An invalid position keeps the selection and
                     // explains the reason (T09, point 1).
@@ -354,6 +459,10 @@ fun GameRoot(
                         streak = placed.streak,
                         rejection = null,
                     )
+                    // T24: one feedback response per accepted move
+                    // (AC-1b) — the single emitter, never the
+                    // recomposition.
+                    emitMoveFeedback(result)
                 } else if (result is PlayResult.Rejected) {
                     // The engine guard discarded a stale attempt: the
                     // state is untouched and the reason is explained.
@@ -387,11 +496,21 @@ fun GameRoot(
             // T23: the cursor and the live summary are view state too.
             cursorPacked = NO_SELECTION
             lastAction = null
+            // T24: the feedback event is view state too — a restart
+            // never replays the effect of the previous session.
+            clearFeedback = null
             viewModel.restart()
         },
         nextLevelId = nextLevelId,
         onBackToMap = onBackToMap,
-        onNextLevel = onNextLevel,
+        onNextLevel = { levelId ->
+            // T24: the successor starts a new session — the transient
+            // feedback event of the previous session never replays
+            // (AC-1): a victory won with a clearing move could still
+            // carry its event into the new session.
+            clearFeedback = null
+            onNextLevel(levelId)
+        },
         record = record,
         saveFailed = saveState is SaveState.Failed,
         onRetrySave = { viewModel.retrySave() },
@@ -478,6 +597,17 @@ internal fun Int.toCursorOrNull(): Cell? =
  * of the end panels takes the focus when the game ends (AC-6). Every
  * new parameter has a default, so the direct callers (tests, previews
  * and the tutorial) stay unchanged.
+ *
+ * T24 (docs/tasks/T24.md) adds the feedback rendering: [clearFeedback]
+ * is the transient event of the last accepted move that cleared lines
+ * — the board flashes the cleared union and shows a points indicator
+ * ([ClearFeedbackOverlay]) — and [settings] carries the feedback
+ * switches: with [FeedbackSettings.effects] off nothing is rendered
+ * (AC-2), with [FeedbackSettings.reducedMotion] the indicator is the
+ * instant alternative (no motion, points kept, AC-2) and
+ * [onClearFeedbackFinished] removes the event when its window ends
+ * (AC-3: no residues). The parameters have defaults, so the direct
+ * callers stay unchanged.
  */
 @Composable
 fun GameScreen(
@@ -513,6 +643,20 @@ fun GameScreen(
     onCursorCancel: () -> Unit = {},
     /** The outcome of the last confirmed action (T23, AC-3). */
     lastAction: LastAction? = null,
+    /**
+     * The transient feedback event of the last accepted move that
+     * cleared lines (T24); `null` when idle. The board renders it once
+     * (flash + points indicator) and reports its end through
+     * [onClearFeedbackFinished].
+     */
+    clearFeedback: ClearFeedback? = null,
+    /** The feedback switches of the user (T24). */
+    settings: FeedbackSettings = FeedbackSettings(),
+    /**
+     * Removes the feedback event [finishedId] once its window ended
+     * (T24, AC-3: no residues after the effect).
+     */
+    onClearFeedbackFinished: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
@@ -553,11 +697,38 @@ fun GameScreen(
     // lands on the action that continues the game. The requester is
     // attached to «Another game» (Free) and to «Retry» (campaign and
     // daily panels); only one panel is composed at a time, so a single
-    // requester serves them all.
+    // requester serves them all. Each button also carries
+    // Modifier.focusable(): the requester alone does not make the node
+    // focusable — a Material3 Button is not focusable by itself in
+    // this Compose version — and a request on a non-focusable node is
+    // accepted by the platform but never grants the focus, so AC-6
+    // would stay silent.
     val endPanelFocus = remember { FocusRequester() }
     LaunchedEffect(gameState.phase) {
         if (gameState.phase != GamePhase.PLAYING) {
-            endPanelFocus.requestFocus()
+            // The panel is composed with the phase flip, but its focus
+            // node is attached only when the frame runs: with the test
+            // clock (and any deferred composition) the attachment can
+            // lag this effect by one or more frames, and requesting
+            // focus on an unattached requester throws. Wait the frames
+            // and retry until the request lands (bounded by
+            // [END_PANEL_FOCUS_FRAME_BUDGET]); on a live device the
+            // first frame already attaches the panel, so the request
+            // costs one frame — the focus still lands on the action
+            // that continues the game (AC-6).
+            var attempts = 0
+            while (attempts < END_PANEL_FOCUS_FRAME_BUDGET) {
+                withFrameNanos { }
+                attempts++
+                val requested = try {
+                    endPanelFocus.requestFocus()
+                    true
+                } catch (_: IllegalStateException) {
+                    // Not attached yet: the next frame may attach it.
+                    false
+                }
+                if (requested) break
+            }
         }
     }
 
@@ -638,6 +809,19 @@ fun GameScreen(
                             availableWidthDp = maxWidth.value,
                             availableHeightDp = maxHeight.value,
                         )
+                        // T24 (docs/tasks/T24.md): the transient feedback
+                        // overlay — aligned to the centered grid with the
+                        // same geometry BoardGrid computes; it never takes
+                        // part in the layout of the board (AC-3: the
+                        // controls stay free during the effect).
+                        ClearFeedbackOverlay(
+                            feedback = clearFeedback,
+                            settings = settings,
+                            availableWidthDp = maxWidth.value,
+                            availableHeightDp = maxHeight.value,
+                            onFinished = onClearFeedbackFinished,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
                     }
                 }
                 Spacer(Modifier.width(PANEL_GAP_DP.dp))
@@ -697,6 +881,19 @@ fun GameScreen(
                         onCursorCancel = onCursorCancel,
                         availableWidthDp = maxWidth.value,
                         availableHeightDp = maxHeight.value,
+                    )
+                    // T24 (docs/tasks/T24.md): the transient feedback
+                    // overlay — aligned to the centered grid with the
+                    // same geometry BoardGrid computes; it never takes
+                    // part in the layout of the board (AC-3: the
+                    // controls stay free during the effect).
+                    ClearFeedbackOverlay(
+                        feedback = clearFeedback,
+                        settings = settings,
+                        availableWidthDp = maxWidth.value,
+                        availableHeightDp = maxHeight.value,
+                        onFinished = onClearFeedbackFinished,
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
                 GameControlsSection(
@@ -892,7 +1089,7 @@ private fun GameControlsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onRestart,
-                        modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
+                        modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus).focusable(),
                     ) {
                         Text(text = stringResource(R.string.retry_level))
                     }
@@ -916,7 +1113,7 @@ private fun GameControlsSection(
                 FinalScore(gameState)
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
+                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus).focusable(),
                 ) {
                     Text(text = stringResource(R.string.retry_level))
                 }
@@ -937,7 +1134,7 @@ private fun GameControlsSection(
                 )
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("another_game").focusRequester(endPanelFocus),
+                    modifier = Modifier.testTag("another_game").focusRequester(endPanelFocus).focusable(),
                 ) {
                     Text(text = stringResource(R.string.another_game))
                 }
@@ -972,7 +1169,7 @@ private fun GameControlsSection(
             FinalScore(gameState)
             Button(
                 onClick = onRestart,
-                modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
+                modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus).focusable(),
             ) {
                 Text(text = stringResource(R.string.retry_level))
             }
@@ -995,7 +1192,7 @@ private fun GameControlsSection(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
+                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus).focusable(),
                 ) {
                     Text(text = stringResource(R.string.retry_level))
                 }
@@ -1435,6 +1632,130 @@ internal fun BoardGrid(
                 }
             }
             if (row < Board.SIZE - 1) Spacer(Modifier.height(gap))
+        }
+    }
+}
+
+/**
+ * The transient feedback overlay of the board (docs/tasks/T24.md):
+ * the brief flash over the cleared union and the points indicator of
+ * the last accepted move that cleared lines ([ClearFeedback]).
+ *
+ * The overlay is a sibling of the grid inside the board container,
+ * aligned to the centered grid with the same geometry [BoardGrid]
+ * computes ([BoardGeometry.cellSizeFor]): it never takes part in the
+ * layout of the board, so the cells, the drag and the controls keep
+ * their exact geometry and stay free during the effect (AC-3).
+ *
+ * The animations are keyed by the event identity ([ClearFeedback.id],
+ * the turn of the move): a recomposition keeps the key and never
+ * restarts nor duplicates the effect, and a new accepted move replaces
+ * the previous event (AC-1b). When the window ends, [onFinished]
+ * reports the identity so the owner removes exactly that event (AC-3:
+ * no residues). With [FeedbackSettings.reducedMotion] the indicator is
+ * the instant alternative — no motion, no fade, the points
+ * information preserved (AC-2); with [FeedbackSettings.effects] off
+ * nothing is rendered and the game plays the same (AC-2).
+ *
+ * The nodes are decorative semantics (test tags for the instrumented
+ * tests): the T23 live summary already announces the points, so the
+ * overlay never duplicates an announcement.
+ */
+@Composable
+private fun ClearFeedbackOverlay(
+    feedback: ClearFeedback?,
+    settings: FeedbackSettings,
+    availableWidthDp: Float,
+    availableHeightDp: Float,
+    /** Reports the end of the window for the event [id] (T24, AC-3). */
+    onFinished: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (feedback != null && settings.effects) {
+        val cellSizeDp = BoardGeometry.cellSizeFor(availableWidthDp, availableHeightDp)
+        val cellSize = cellSizeDp.dp
+        val gap = BoardGeometry.CELL_GAP_DP.dp
+        val stride = cellSize + gap
+        val stridePx = with(LocalDensity.current) { stride.toPx() }
+
+        // T24 (AC-1b): the animations are keyed by the event identity —
+        // a recomposition keeps the key and never restarts them; a new
+        // event (a new turn) replaces the previous one.
+        val flashAlpha = remember(feedback.id) { Animatable(1f) }
+        val indicatorAlpha = remember(feedback.id) { Animatable(1f) }
+        // The window is frame-driven in both modes: reduced motion
+        // keeps the indicator static (no fade — the instant visual
+        // alternative of AC-2) but the window still ends on the frame
+        // clock, so the owner is notified deterministically and the
+        // test clock advances it (no wall-clock dependence).
+        val windowAlpha = remember(feedback.id) { Animatable(0f) }
+        LaunchedEffect(feedback.id, settings.reducedMotion) {
+            if (settings.reducedMotion) {
+                // AC-2b: the instant alternative — the indicator holds
+                // still (no motion, no fade) for the same window, so
+                // the points information is preserved without
+                // animation. The dummy window is the frame-driven
+                // timer: it is never rendered.
+                windowAlpha.animateTo(1f, tween(POINTS_INDICATOR_MS.toInt()))
+            } else {
+                // The flash is brief; the indicator outlives it so the
+                // points stay readable without delaying the next
+                // decision (AC-3: fast play is never blocked).
+                launch { flashAlpha.animateTo(0f, tween(CLEAR_FLASH_MS.toInt())) }
+                indicatorAlpha.animateTo(0f, tween(POINTS_INDICATOR_MS.toInt()))
+            }
+            onFinished(feedback.id)
+        }
+
+        Box(
+            modifier = modifier.size(BoardGeometry.boardSideDp(cellSizeDp).dp),
+        ) {
+            if (!settings.reducedMotion) {
+                // The flash over the cleared union (AC-1a): one brief
+                // overlay per cleared cell, aligned to the grid — the
+                // union of the completed lines, cleared once each.
+                feedback.clearedCells.forEach { cell ->
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (stridePx * cell.column).roundToInt(),
+                                    (stridePx * cell.row).roundToInt(),
+                                )
+                            }
+                            .size(cellSize)
+                            .alpha(flashAlpha.value)
+                            .background(
+                                color = MaterialTheme.colorScheme.secondary,
+                                shape = BlockGridShape.CELL,
+                            )
+                            .testTag("clear_flash"),
+                    )
+                }
+            }
+            // The points indicator (AC-1a): the points earned by the
+            // move, centered over the board — static under reduced
+            // motion, fading otherwise.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .alpha(indicatorAlpha.value)
+                    .background(
+                        color = MaterialTheme.colorScheme.background,
+                        shape = BlockGridShape.CELL,
+                    )
+                    .border(2.dp, MaterialTheme.colorScheme.secondary, BlockGridShape.CELL)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("points_indicator"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.points_earned, feedback.points),
+                    color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }

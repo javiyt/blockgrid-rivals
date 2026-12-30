@@ -74,7 +74,15 @@ class SaveSerializerTest {
                 LevelProgress("L02", completed = false, bestScore = 0L),
             ),
             record = 57L,
-            preferences = mapOf(SaveSchema.PREF_SOUND to "true"),
+            // T24 (docs/tasks/T24.md): the four feedback preferences
+            // ride the v4 shape without a version bump — the round trip
+            // must keep every key and value untouched.
+            preferences = mapOf(
+                SaveSchema.PREF_SOUND to "true",
+                SaveSchema.PREF_EFFECTS to "false",
+                SaveSchema.PREF_VIBRATION to "true",
+                SaveSchema.PREF_REDUCED_MOTION to "true",
+            ),
         )
 
         val parsed = SaveSerializer.parse(SaveSerializer.serialize(document))
