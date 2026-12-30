@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive launcher icon (T21, issue #21): the ink background with
+     the two-piece grid mark of the foreground. minSdk 26, so the
+     anydpi-v26 qualifier covers every device. Provenance and palette
+     are documented in ic_launcher_background.xml and
+     ic_launcher_foreground.xml. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>

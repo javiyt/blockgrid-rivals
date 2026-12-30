@@ -63,6 +63,29 @@ class BoardGeometryTest {
     }
 
     @Test
+    fun `the board fits the four acceptance resolutions of T21`() {
+        // AC-1 of docs/tasks/T21.md (issue #21): the reproducible part
+        // of the resolution check — positive space remains for the grid
+        // at 320×568, 360×800, 800×360 and 800×1280 dp after the
+        // margins, the header and the tray. The visual evidence (no
+        // overlaps, no crops) is the instrumented/pending check the
+        // issue registers.
+        assertTrue(BoardGeometry.fitsIn(320f, 568f))
+        assertTrue(BoardGeometry.fitsIn(360f, 800f))
+        assertTrue(BoardGeometry.fitsIn(800f, 360f))
+        assertTrue(BoardGeometry.fitsIn(800f, 1280f))
+
+        // The narrowest portrait resolution keeps a sane cell size:
+        // 320 − 2×8 margins = 304 dp for the grid; with 7×2 dp gaps
+        // the cells are (304 − 14) / 8 = 36.25 dp and the grid side
+        // stays 8×36.25 + 7×2 = 304 dp.
+        val narrowCell = BoardGeometry.cellSizeForWidth(320f - 2 * BoardGeometry.EDGE_MARGIN_DP)
+        assertTrue(narrowCell > 0f)
+        assertEquals(36.25f, narrowCell, epsilon)
+        assertEquals(BoardGeometry.boardSideDp(narrowCell), 304f, epsilon)
+    }
+
+    @Test
     fun `cellAt round-trips every cell and rejects gaps and outside points`() {
         val availableWidth = 360f - 2 * BoardGeometry.EDGE_MARGIN_DP
         val cellSize = BoardGeometry.cellSizeForWidth(availableWidth)

@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
@@ -58,7 +57,10 @@ class MainActivity : ComponentActivity() {
             GameViewModel.Factory(RandomSeedSource(), progressStore, stampStore, saveStore),
         )[GameViewModel::class.java]
         setContent {
-            MaterialTheme {
+            // T21 (docs/tasks/T21.md): the visual identity of the app —
+            // the ink/ivory/turquoise/amber scheme instead of the
+            // default Material 3 colors.
+            BlockGridTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     AppRoot(
                         viewModel = viewModel,
