@@ -50,6 +50,8 @@ To install on a device or emulator: `./gradlew :app:installDebug` (requires ADB 
 
 The reproducible verification lives in `scripts/check.sh`: it runs the JVM tests of both modules (`:engine:test`, `:app:testDebugUnitTest`), the debug lint and the debug APK build, and fails at the first error. The `Android CI` workflow runs that same script, so local and CI share a single task list.
 
+The fast workflow never needs an emulator (T25). The instrumented journeys run in a separate, schedulable workflow — `Android instrumented journeys` — triggered manually or weekly, never on pull requests or pushes. It boots a headless emulator on the minimum API (26) and a recent one (34), runs the whole androidTest suite and uploads the reports, the failure screenshots and the emulator log. Locally, `scripts/instrumented.sh` runs the same suite against a connected device or emulator; the manual procedure that instrumentation cannot produce — process death in the background — is documented in [docs/MANUAL-TESTS.md](docs/MANUAL-TESTS.md).
+
 The workflow is triggered on every `pull_request` and on every `push` to `main`, and also manually (`workflow_dispatch`). It configures a Gradle cache (the key includes the wrapper version and the `build.gradle.kts`/version catalog), cancels old runs of the same branch, has a 30-minute limit and uses only read permissions (`permissions: contents: read`).
 
 **Repeat a run without secrets**: from the GitHub Actions tab, open the failed run and use «Re-run jobs», or trigger `Android CI` manually with `workflow_dispatch`. No token nor secret is needed in the repository; the workflow only reads the content (`contents: read`) and publishes nor deploys anything.
@@ -109,6 +111,7 @@ In later sessions replace T01 with the chosen ID and T02 with the next one. To r
 - [Work order and dependencies](docs/PLAN.md)
 - [Rules and examples](docs/RULES.md)
 - [Architecture and commands](docs/ARCHITECTURE.md)
+- [Manual tests](docs/MANUAL-TESTS.md)
 - [AI protocol](AGENTS.md)
 
 ## Milestones
