@@ -24,9 +24,16 @@ import dev.javiyt.blockgridrivals.R
 
 /**
  * Home of the app (docs/tasks/T15.md, point 1: «Create home with access
- * to Free and Adventure. Reserve the Daily integration for T19»): the
- * Free and Adventure entries, and the Daily entry reserved but disabled
- * («coming soon», no logic — T19 owns it).
+ * to Free and Adventure. Reserve the Daily integration for T19»; T19
+ * owns the Daily integration): the Free, Adventure and Daily entries.
+ * The Daily entry opens the local daily challenge of the day
+ * (docs/tasks/T19.md) and follows the same «Continue» pattern as the
+ * other modes: while a daily session is saved and playing, «Continue»
+ * resumes it with the start date it was saved with (docs/RULES.md:
+ * «If the day changes during a game the start date is respected»).
+ * The Daily entry needs the campaign catalog (the level of the day
+ * comes from it), so it shares the availability of Adventure: a broken
+ * catalog leaves Free available and Daily out, like Adventure.
  *
  * Every entry carries a test tag and the texts come from resources; the
  * availability of Adventure is published as `enabled` semantics, so the
@@ -59,6 +66,12 @@ fun HomeScreen(
     canContinueCampaign: Boolean = false,
     /** «Continue» resumes the saved campaign session (AC-7). */
     onContinueCampaign: () -> Unit = {},
+    /** Opens the local daily challenge of the day (docs/tasks/T19.md). */
+    onDaily: () -> Unit = {},
+    /** A saved daily session is playing: «Continue» resumes it (T19). */
+    canContinueDaily: Boolean = false,
+    /** «Continue» resumes the saved daily session with its stored date (T19). */
+    onContinueDaily: () -> Unit = {},
     /** Why the saved game could not be offered; `null` when clean (AC-8). */
     saveIssue: SaveIssue? = null,
     /** The explicit reset of a corrupted save (AC-8). */
@@ -167,20 +180,27 @@ fun HomeScreen(
             null -> Unit
         }
         Spacer(Modifier.height(24.dp))
-        // Daily is reserved for T19 (docs/tasks/T15.md, point 1): the
-        // entry is visible but disabled, with no logic behind it.
+        // The daily challenge (T19): the entry opens the level of the
+        // day from the catalog; it needs the catalog like Adventure,
+        // so a broken catalog keeps it out (Free is never affected).
+        // A saved playing daily session offers «Continue» first, the
+        // same pattern as Free and campaign (T18, AC-5/AC-7).
+        if (canContinueDaily) {
+            Button(
+                onClick = onContinueDaily,
+                modifier = Modifier.testTag("home_continue_daily"),
+            ) {
+                Text(text = stringResource(R.string.home_continue))
+            }
+            Spacer(Modifier.height(12.dp))
+        }
         Button(
-            onClick = {},
-            enabled = false,
+            onClick = onDaily,
+            enabled = adventureAvailable,
             modifier = Modifier.testTag("home_daily"),
         ) {
             Text(text = stringResource(R.string.home_daily))
         }
-        Text(
-            text = stringResource(R.string.daily_coming_soon),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.testTag("daily_coming_soon"),
-        )
     }
 
     if (showDiscardDialog) {

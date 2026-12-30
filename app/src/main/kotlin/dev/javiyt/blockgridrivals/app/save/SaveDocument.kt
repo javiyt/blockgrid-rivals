@@ -11,6 +11,7 @@ import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.PieceId
 import dev.javiyt.blockgridrivals.engine.Tray
+import java.time.LocalDate
 
 /**
  * The whole versioned save document (docs/tasks/T17.md, docs/tasks/T18.md):
@@ -27,9 +28,16 @@ import dev.javiyt.blockgridrivals.engine.Tray
  * Schema v2 (docs/tasks/T18.md) splits the single [session] of v1 into
  * one slot per game mode — [freeSession] and [campaignSession] — so the
  * two modes coexist without destroying each other, and adds [revision],
- * the monotonic write counter of the serialized save writer. A slot is
- * `null` when that mode has never been played (or was discarded); the
- * Daily slot is reserved for T19 and is not part of this format yet.
+ * the monotonic write counter of the serialized save writer.
+ *
+ * Schema v3 (docs/tasks/T19.md) adds the [dailySession] slot: the saved
+ * Daily challenge session, which carries its [SavedSession.challengeDate]
+ * (the start date the session respects across midnight) and its
+ * [SavedSession.mirrored] indicator. The mirrored geometry itself is
+ * never stored: the engine derives it from the mode, so the slot only
+ * preserves the date and documents the mirror. A v2 document migrates
+ * with an empty daily slot; a slot is `null` when that mode has never
+ * been played (or was discarded).
  */
 data class SaveDocument(
     /** Format version of the document (docs/ARCHITECTURE.md). */
@@ -51,6 +59,13 @@ data class SaveDocument(
 
     /** Saved Campaign session slot; `null` when never played or discarded. */
     val campaignSession: SavedSession?,
+
+    /**
+     * Saved Daily session slot (docs/tasks/T19.md); `null` when the
+     * daily challenge has never been played or was discarded. A migrated
+     * v2 document carries `null` here until a daily session is saved.
+     */
+    val dailySession: SavedSession?,
 
     /** Adventure progress per level (T15, point 3), in stable order. */
     val unlocks: List<SavedLevelProgress>,
@@ -81,6 +96,7 @@ data class SaveDocument(
             revision = 0L,
             freeSession = if (state.mode == GameMode.FREE) SavedSession.fromEngine(state) else null,
             campaignSession = if (state.mode == GameMode.CAMPAIGN) SavedSession.fromEngine(state) else null,
+            dailySession = if (state.mode == GameMode.DAILY) SavedSession.fromEngine(state) else null,
             unlocks = unlocks.map { SavedLevelProgress(it.levelId, it.completed, it.bestScore) },
             record = record,
             preferences = preferences,
@@ -102,7 +118,9 @@ data class SavedSession(
     /** Eight rows of eight characters (`.` empty, `X` occupied), row-major. */
     val board: List<String>,
 
-    /** Seed with which the Free session was created; campaign uses its id. */
+    /** Seed with which the session was created: the LCG seed in Free
+     *  mode, the campaign identity in Campaign and the daily identity
+     *  ([dev.javiyt.blockgridrivals.engine.dailySessionId]) in Daily. */
     val seed: Long,
 
     /** Current generator state, unsigned 32-bit range. */
@@ -117,6 +135,21 @@ data class SavedSession(
 
     /** Campaign progress, or `null` in Free mode. */
     val campaign: SavedCampaign?,
+
+    /**
+     * ISO-8601 start date of the daily challenge (T19), or `null` in
+     * Free and campaign modes. The date is preserved across midnight:
+     * a playing session is resumed with the date it started with.
+     */
+    val challengeDate: String? = null,
+
+    /**
+     * Mirror indicator of the daily board (T19): `true` in Daily mode.
+     * The geometry is never serialized — the engine mirrors the board
+     * and the piece geometries from the mode — so this documents the
+     * save instead of driving it.
+     */
+    val mirrored: Boolean = false,
 ) {
 
     companion object {
@@ -141,6 +174,8 @@ data class SavedSession(
                 points = state.points,
                 streak = state.streak,
                 campaign = state.campaign?.let(SavedCampaign::fromProgress),
+                challengeDate = state.challengeDate?.toString(),
+                mirrored = state.mode == GameMode.DAILY,
             )
         }
     }
@@ -172,6 +207,10 @@ data class SavedSession(
             streak = streak,
             campaign = campaign?.toProgress(),
             endReason = endReason,
+            // The start date travels with the session (T19); the
+            // validator guarantees it is ISO-8601. The mirrored geometry
+            // is not stored: the engine mirrors from [GameMode.DAILY].
+            challengeDate = challengeDate?.let { LocalDate.parse(it) },
         )
     }
 }

@@ -34,7 +34,8 @@ import org.junit.Test
  *   matching its mode, with `revision = 0` and the document-level record,
  *   unlocks and preferences untouched (fixture `saves/v1_free_midgame.txt`).
  * - A future schema version is data, not corruption: it parses and only
- *   [SaveValidator] gates it (fixture `saves/v3_future.txt`).
+ *   [SaveValidator] gates it (fixture `saves/v4_future.txt`; T19 bumped
+ *   the format to v3, so the future fixture is v4).
  * - The session mirrors the engine state field by field (board, tray,
  *   generator state, turn, points, streak) and the campaign progress
  *   mirrors [CampaignProgress], so a restored session is the same
@@ -163,13 +164,14 @@ class SaveDocumentV2Test {
     }
 
     @Test
-    fun `a v3 future fixture is data and the validator gates it`() {
-        // The fixture carries the current v2 shape with a newer version:
+    fun `a future schema fixture is data and the validator gates it`() {
+        // The fixture carries the current slot shape with a newer
+        // version (T19 bumped the format to v3, so the future is v4):
         // it parses as data and only the validator gates it (T17 AC-2).
-        val parsed = SaveSerializer.parse(fixture("v3_future.txt"))
+        val parsed = SaveSerializer.parse(fixture("v4_future.txt"))
         assertTrue("expected Success but got $parsed", parsed is ParseResult.Success)
         val document = (parsed as ParseResult.Success).document
-        assertEquals(3, document.schemaVersion)
+        assertEquals(4, document.schemaVersion)
         assertEquals(0L, document.revision)
         assertTrue(
             "the validator, not the parser, owns the version gate",

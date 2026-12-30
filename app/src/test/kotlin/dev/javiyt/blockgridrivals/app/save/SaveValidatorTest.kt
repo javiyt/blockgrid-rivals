@@ -67,8 +67,11 @@ class SaveValidatorTest {
 
     @Test
     fun `a future schema version is classified apart from corruption`() {
-        val result = SaveValidator.validate(validFree().copy(schemaVersion = 3))
-        assertEquals(SaveValidation.FutureVersion(3), result)
+        // T19 bumped the format to v3 (the daily slot): the future
+        // version is the next one, never the current.
+        val future = SaveSchema.SUPPORTED_SCHEMA_VERSION + 1
+        val result = SaveValidator.validate(validFree().copy(schemaVersion = future))
+        assertEquals(SaveValidation.FutureVersion(future), result)
     }
 
     @Test

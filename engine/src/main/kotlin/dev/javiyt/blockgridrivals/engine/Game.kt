@@ -1,5 +1,7 @@
 package dev.javiyt.blockgridrivals.engine
 
+import java.time.LocalDate
+
 /**
  * Free mode session (docs/tasks/T07.md): the stable state, the move
  * transition and the pure move query of the technical contracts in
@@ -26,11 +28,13 @@ package dev.javiyt.blockgridrivals.engine
  *    the tray without trying the next one, and defeat is evaluated over
  *    the remaining pieces: if no remaining piece fits in any of the 64
  *    anchors, the game is lost even with free cells.
- *    In [GameMode.CAMPAIGN] the batches are finite
+ *    In [GameMode.CAMPAIGN] and [GameMode.DAILY] the batches are finite
  *    ([consumeCampaign], T13): victory takes priority over any defeat,
  *    then an empty tray loads the next batch, exhaustion of the batches
  *    loses with [EndReason.OUT_OF_BATCHES] and a blockage loses with
- *    [EndReason.BLOCKED] even with future batches.
+ *    [EndReason.BLOCKED] even with future batches. The Daily challenge
+ *    (T19) shares the campaign machinery but plays the mirrored variant
+ *    of the board and of each piece geometry ([DailyChallenge.kt]).
  *
  * The visual data of the move ([MoveDelta]) travels separately from the
  * stable [GameState]: dialogs, animations and previews are never stored
@@ -39,10 +43,13 @@ package dev.javiyt.blockgridrivals.engine
  */
 
 /**
- * Game mode of the session: [FREE] (docs/tasks/T07.md) or [CAMPAIGN],
- * the Adventure levels with finite batches and goals (docs/tasks/T13.md).
+ * Game mode of the session: [FREE] (docs/tasks/T07.md), [CAMPAIGN],
+ * the Adventure levels with finite batches and goals
+ * (docs/tasks/T13.md), or [DAILY], the local daily challenge (T19):
+ * the level of the day with mirrored board and piece geometries,
+ * finite batches and goals like the campaign ([DailyChallenge.kt]).
  */
-enum class GameMode { FREE, CAMPAIGN }
+enum class GameMode { FREE, CAMPAIGN, DAILY }
 
 /**
  * Phase of the session. Free mode only reaches [PLAYING] and [LOST];
@@ -97,6 +104,16 @@ data class GameState(
      * (docs/RULES.md step 4; docs/tasks/T13.md point 2).
      */
     val endReason: EndReason = EndReason.NONE,
+
+    /**
+     * Calendar date of the daily challenge the session belongs to
+     * (docs/RULES.md «Local daily challenge»; T19): the start date is
+     * respected even if the day changes mid-game, and the session is
+     * saved with it. `null` in Free and campaign modes. The engine is
+     * pure (docs/ARCHITECTURE.md): the date enters as a value and the
+     * engine never reads a clock.
+     */
+    val challengeDate: LocalDate? = null,
 )
 
 /**
@@ -248,7 +265,10 @@ fun play(state: GameState, action: PlayAction): PlayResult {
         ?: return PlayResult.Rejected(PlayRejection.INVALID_SLOT, state)
 
     // Step 2: place the piece; bounds before overlap (T04 contract).
-    val shape = ShapeCatalog.byId(piece)
+    // The Daily challenge mirrors the catalog geometry within its box
+    // (docs/RULES.md «Local daily challenge»); every other mode plays
+    // the geometry as written in the catalog.
+    val shape = shapeForPlacement(state.mode, piece)
     val placement = place(state.board, shape, action.anchor)
     val placed = when (placement) {
         is Placement.Success -> placement
@@ -288,16 +308,19 @@ fun play(state: GameState, action: PlayAction): PlayResult {
             // Consume replenishes the tray from the generator when it
             // empties and defeat is evaluated over the remaining pieces.
             deal = consume(state.deal, action.slot)
-            defeated = !anyRemainingPieceFits(resolution.board, deal.tray)
+            defeated = !anyRemainingPieceFits(resolution.board, deal.tray, state.mode)
             phase = if (defeated) GamePhase.LOST else GamePhase.PLAYING
             endReason = if (defeated) EndReason.BLOCKED else EndReason.NONE
             campaign = null
             collectedGems = 0
         }
 
-        GameMode.CAMPAIGN -> {
+        // Campaign and daily share the finite-batch machinery (T13,
+        // T19): the daily differs only in the mirrored geometries
+        // resolved in step 2 and in the session identity.
+        GameMode.CAMPAIGN, GameMode.DAILY -> {
             val progress = checkNotNull(state.campaign) {
-                "a campaign session always carries its progress"
+                "a campaign or daily session always carries its progress"
             }
             val consumed = consumeCampaign(state.deal, progress, action.slot)
             deal = consumed.first
@@ -329,7 +352,7 @@ fun play(state: GameState, action: PlayAction): PlayResult {
 
                 // No remaining piece fits in any of the 64 anchors, even
                 // with future batches (they load only when the tray empties).
-                !anyRemainingPieceFits(resolution.board, deal.tray) -> {
+                !anyRemainingPieceFits(resolution.board, deal.tray, state.mode) -> {
                     phase = GamePhase.LOST
                     endReason = EndReason.BLOCKED
                     defeated = true
@@ -373,21 +396,34 @@ fun play(state: GameState, action: PlayAction): PlayResult {
  * Pure query: true when some remaining piece of the tray fits in at
  * least one of the 64 anchors of [state.board] (point 3 of the sheet).
  * Independent of the stored phase (docs/ARCHITECTURE.md): a finished
- * session can still be queried. An empty tray has no move.
+ * session can still be queried. An empty tray has no move. The Daily
+ * challenge fits with its mirrored geometries (T19).
  */
 fun hasMove(state: GameState): Boolean =
-    anyRemainingPieceFits(state.board, state.deal.tray)
+    anyRemainingPieceFits(state.board, state.deal.tray, state.mode)
+
+/**
+ * The placement geometry of [piece] in [mode]: the Daily challenge
+ * mirrors the catalog geometry within its box (docs/RULES.md
+ * «Local daily challenge», T19); every other mode plays the geometry
+ * as written in the catalog. Pure lookup, no state.
+ */
+internal fun shapeForPlacement(mode: GameMode, piece: PieceId): Shape {
+    val shape = ShapeCatalog.byId(piece)
+    return if (mode == GameMode.DAILY) shape.mirrored() else shape
+}
 
 /**
  * Sweeps the 64 anchors for each non-null piece of [tray] over [board]
- * and reports whether any placement is accepted. Pure query shared by
- * [hasMove] and the defeat checks of [play] in both modes.
+ * and reports whether any placement is accepted, with the placement
+ * geometry of [mode] (the Daily challenge mirrors, T19). Pure query
+ * shared by [hasMove] and the defeat checks of [play] in all modes.
  */
-internal fun anyRemainingPieceFits(board: Board, tray: Tray): Boolean {
+internal fun anyRemainingPieceFits(board: Board, tray: Tray, mode: GameMode): Boolean {
     val pieces = tray.pieces.filterNotNull()
     if (pieces.isEmpty()) return false
     return pieces.any { piece ->
-        val shape = ShapeCatalog.byId(piece)
+        val shape = shapeForPlacement(mode, piece)
         (0 until Board.SIZE).any { row ->
             (0 until Board.SIZE).any { column ->
                 inspect(board, shape, Anchor(row, column)).rejection == null

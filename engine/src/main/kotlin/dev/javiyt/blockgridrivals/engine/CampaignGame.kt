@@ -1,6 +1,7 @@
 package dev.javiyt.blockgridrivals.engine
 
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLevel
+import java.time.LocalDate
 
 /**
  * Adventure session started from a level definition (docs/tasks/T13.md,
@@ -83,10 +84,10 @@ fun campaignSessionId(contentVersion: Int, levelId: String): Long {
 }
 
 /** FNV-1a (64-bit) offset basis, `0xcbf29ce484222325` as a signed Long. */
-private const val FNV64_OFFSET_BASIS: Long = -3750763034362895579L
+internal const val FNV64_OFFSET_BASIS: Long = -3750763034362895579L
 
 /** FNV-1a (64-bit) prime, `0x100000001b3` (fits in a signed Long). */
-private const val FNV64_PRIME: Long = 3094850098213450693L
+internal const val FNV64_PRIME: Long = 3094850098213450693L
 
 /**
  * Creates an Adventure session from [level] of a document of
@@ -99,11 +100,43 @@ private const val FNV64_PRIME: Long = 3094850098213450693L
  * level restores its batches and board»).
  *
  * A [CampaignLevel] built by hand (skipping the loader) is validated
- * here: eight rows of eight characters, symbols `.`, `X` and `*` only,
- * at least one batch and every batch a triple. A gem is occupied by
- * construction, so the gems are a subset of the occupancy.
+ * by the shared finite-batch builder ([newFiniteBatchGame]): eight rows
+ * of eight characters, symbols `.`, `X` and `*` only, at least one
+ * batch and every batch a triple. A gem is occupied by construction,
+ * so the gems are a subset of the occupancy.
  */
-fun newCampaignGame(level: CampaignLevel, contentVersion: Int): GameState {
+fun newCampaignGame(level: CampaignLevel, contentVersion: Int): GameState =
+    newFiniteBatchGame(
+        mode = GameMode.CAMPAIGN,
+        level = level,
+        contentVersion = contentVersion,
+        boardRows = level.board,
+        seed = campaignSessionId(contentVersion, level.id),
+        challengeDate = null,
+    )
+
+/**
+ * Shared construction of the finite-batch sessions (Adventure and
+ * daily challenge, docs/tasks/T13.md and T19): validates the level
+ * structure (eight rows of eight characters, symbols `.`, `X` and `*`,
+ * at least one batch, every batch a triple), derives the occupancy and
+ * the gem cells from [boardRows] — the rows the session starts on,
+ * which for the daily challenge are the mirrored rows of the level
+ * ([DailyChallenge.kt]) — and builds the initial [GameState] with the
+ * finite batches of the level, the deterministic [seed] and the
+ * [challengeDate] of the daily session (`null` outside the daily).
+ *
+ * A gem is occupied by construction, so the gems are a subset of the
+ * occupancy. Pure: no content I/O, no clock (docs/ARCHITECTURE.md).
+ */
+internal fun newFiniteBatchGame(
+    mode: GameMode,
+    level: CampaignLevel,
+    contentVersion: Int,
+    boardRows: List<String>,
+    seed: Long,
+    challengeDate: LocalDate?,
+): GameState {
     require(level.board.size == Board.SIZE) {
         "level ${level.id} has ${level.board.size} rows, expected ${Board.SIZE}"
     }
@@ -124,10 +157,13 @@ fun newCampaignGame(level: CampaignLevel, contentVersion: Int): GameState {
             "batch $index of level ${level.id} has ${batch.size} pieces, expected $TRAY_SIZE"
         }
     }
+    require(boardRows.size == level.board.size) {
+        "the session board has ${boardRows.size} rows, expected ${level.board.size}"
+    }
 
     val occupied = HashSet<Cell>()
     val gems = HashSet<Cell>()
-    level.board.forEachIndexed { row, text ->
+    boardRows.forEachIndexed { row, text ->
         text.forEachIndexed { column, symbol ->
             val cell = Cell(row, column)
             when (symbol) {
@@ -142,14 +178,14 @@ fun newCampaignGame(level: CampaignLevel, contentVersion: Int): GameState {
     }
 
     return GameState(
-        mode = GameMode.CAMPAIGN,
+        mode = mode,
         phase = GamePhase.PLAYING,
         board = Board.of(occupied),
-        // The campaign never draws from the generator (fixed batches),
-        // so the generator state stays 0 and the seed carries the
-        // deterministic session identity.
+        // The finite-batch sessions never draw from the generator
+        // (fixed batches), so the generator state stays 0 and the seed
+        // carries the deterministic session identity.
         deal = DealState(
-            seed = campaignSessionId(contentVersion, level.id),
+            seed = seed,
             state = 0L,
             tray = Tray(level.trays.first()),
         ),
@@ -168,6 +204,7 @@ fun newCampaignGame(level: CampaignLevel, contentVersion: Int): GameState {
             remainingGems = gems,
         ),
         endReason = EndReason.NONE,
+        challengeDate = challengeDate,
     )
 }
 
