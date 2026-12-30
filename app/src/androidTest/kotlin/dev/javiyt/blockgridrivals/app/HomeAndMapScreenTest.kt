@@ -15,9 +15,20 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.javiyt.blockgridrivals.app.save.GameSaveStore
+import dev.javiyt.blockgridrivals.app.save.LoadResult
+import dev.javiyt.blockgridrivals.app.save.SaveDocument
+import dev.javiyt.blockgridrivals.app.save.SaveOutcome
+import dev.javiyt.blockgridrivals.app.save.SaveValidation
+import dev.javiyt.blockgridrivals.app.save.SaveValidator
+import dev.javiyt.blockgridrivals.app.save.SavedSession
+import dev.javiyt.blockgridrivals.app.save.ValidatedSave
+import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignError
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
+import dev.javiyt.blockgridrivals.engine.newCampaignGame
+import dev.javiyt.blockgridrivals.engine.newGame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -39,6 +50,12 @@ import org.junit.runner.RunWith
  * depend on colors. The marker words and the texts come from the single
  * English language of the app (norm of strings.xml, pending
  * localization). The journeys run in airplane mode.
+ *
+ * T18 (docs/tasks/T18.md) adds the resume UI journeys (AC-5/AC-7):
+ * «Continue» replaces the plain Free entry only with a saved playing
+ * session, the campaign session offers its own «Continue», and
+ * cancelling the discard confirmation of «New game» writes nothing
+ * (the fake store counts the documents).
  */
 @RunWith(AndroidJUnit4::class)
 class HomeAndMapScreenTest {
@@ -198,19 +215,105 @@ class HomeAndMapScreenTest {
         composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
     }
 
+    @Test
+    fun continueReplacesFreeOnlyWithASavedPlayingSession() {
+        // AC-5/AC-7 (T18): with a saved playing Free session, Home
+        // offers «Continue» and «New game» instead of the plain «Free»
+        // entry, and the saved campaign session offers its own
+        // «Continue». «Continue» resumes the saved Free session and
+        // the route changes only when it is actually restored.
+        val campaign = realCampaign()
+        val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
+        val level = campaign.levels.first { it.id == "L01" }
+        val saveStore = CountingSaveStore(
+            LoadResult.Success(
+                validated(
+                    SaveDocument.fromEngine(newGame(0L)).copy(
+                        campaignSession = SavedSession.fromEngine(
+                            newCampaignGame(level, campaign.version),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val viewModel = setAppRoot(
+            CampaignLoadResult.Success(campaign),
+            store,
+            saveStore,
+        )
+
+        // The load lands: both sessions are offered (AC-1/AC-5/AC-7).
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            viewModel.savedSessions.value.canContinueFree
+        }
+        composeTestRule.onNodeWithTag("home_continue_free").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_new_game_free").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_continue_campaign").assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag("home_free").assertCountEquals(0)
+
+        // «Continue» resumes the saved Free session (AC-1/AC-5).
+        composeTestRule.onNodeWithTag("home_continue_free").performClick()
+        composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
+        assertEquals(GamePhase.PLAYING, viewModel.state.value.phase)
+    }
+
+    @Test
+    fun cancellingTheNewGameDialogWritesNothing() {
+        // AC-5 (T18): «New game» asks for a discard confirmation and
+        // cancelling the dialog writes nothing — the fake store counts
+        // the documents. The confirmed choice discards the saved
+        // session (a document without the slot) and starts a fresh one.
+        val campaign = realCampaign()
+        val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
+        val saveStore = CountingSaveStore(
+            LoadResult.Success(validated(SaveDocument.fromEngine(newGame(0L)))),
+        )
+        val viewModel = setAppRoot(
+            CampaignLoadResult.Success(campaign),
+            store,
+            saveStore,
+        )
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            viewModel.savedSessions.value.canContinueFree
+        }
+
+        // The dialog asks for confirmation; cancelling writes nothing
+        // and keeps the offer intact.
+        composeTestRule.onNodeWithTag("home_new_game_free").performClick()
+        composeTestRule.onNodeWithText(DISCARD_DIALOG_TITLE).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("discard_cancel").performClick()
+        composeTestRule.onAllNodesWithTag("discard_cancel").assertCountEquals(0)
+        assertEquals("cancelling must write nothing", 0, saveStore.saveCount)
+        assertTrue(viewModel.savedSessions.value.canContinueFree)
+
+        // The confirmed choice discards and starts a fresh session.
+        composeTestRule.onNodeWithTag("home_new_game_free").performClick()
+        composeTestRule.onNodeWithTag("discard_confirm").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) { saveStore.saveCount == 1 }
+        assertEquals(1, saveStore.saveCount)
+        assertEquals(0L, viewModel.state.value.turn)
+        composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
+    }
+
     // region Helpers.
 
-    /** Composes [AppRoot] with the given catalog result and store. */
+    /**
+     * Composes [AppRoot] with the given catalog result, store and save
+     * store; returns the view model so a test can wait for the async
+     * load of the saved sessions.
+     */
     private fun setAppRoot(
         campaignResult: CampaignLoadResult,
         progressStore: CampaignProgressStore?,
-    ) {
-        val viewModel = GameViewModel(SeedSource { 0L }, progressStore)
+        saveStore: GameSaveStore? = null,
+    ): GameViewModel {
+        val viewModel = GameViewModel(SeedSource { 0L }, progressStore, saveStore = saveStore)
         composeTestRule.setContent {
             MaterialTheme {
                 AppRoot(viewModel = viewModel, campaignResult = campaignResult)
             }
         }
+        return viewModel
     }
 
     /** The tile [levelId] must be open (not blocked, not completed). */
@@ -257,6 +360,13 @@ class HomeAndMapScreenTest {
         return (result as CampaignLoadResult.Success).campaign
     }
 
+    /** The validated form of [document]; fails the test if it is not valid. */
+    private fun validated(document: SaveDocument): ValidatedSave {
+        val result = SaveValidator.validate(document)
+        assertTrue("expected Success but got $result", result is SaveValidation.Success)
+        return (result as SaveValidation.Success).save
+    }
+
     // endregion
 
     private companion object {
@@ -268,5 +378,25 @@ class HomeAndMapScreenTest {
         /** English texts of the app (strings.xml). */
         const val LEVEL_02_REQUIREMENT = "Complete L01 to open"
         const val CAMPAIGN_UNAVAILABLE = "Adventure is unavailable right now."
+        const val DISCARD_DIALOG_TITLE = "Start a new game?"
     }
+}
+
+/**
+ * Fake save store with a programmable load result and a counter of
+ * the documents that reach it (the T18 AC-5 journey: cancelling the
+ * discard dialog writes nothing, confirming writes the discard).
+ */
+private class CountingSaveStore(
+    private val result: LoadResult,
+) : GameSaveStore {
+    var saveCount = 0
+        private set
+
+    override suspend fun save(document: SaveDocument): SaveOutcome {
+        saveCount++
+        return SaveOutcome.Saved
+    }
+
+    override suspend fun load(): LoadResult = result
 }

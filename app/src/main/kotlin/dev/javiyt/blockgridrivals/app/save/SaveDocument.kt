@@ -13,8 +13,8 @@ import dev.javiyt.blockgridrivals.engine.PieceId
 import dev.javiyt.blockgridrivals.engine.Tray
 
 /**
- * The whole versioned save document (docs/tasks/T17.md): one immutable
- * value with everything the app persists, and nothing else.
+ * The whole versioned save document (docs/tasks/T17.md, docs/tasks/T18.md):
+ * one immutable value with everything the app persists, and nothing else.
  *
  * AC-3 of T17 is explicit: the type carries only game data — never
  * dialogs, animations, selections or any other transient UI state. The
@@ -23,6 +23,13 @@ import dev.javiyt.blockgridrivals.engine.Tray
  * are the app-level record, unlocks and preferences. The serializer test
  * enforces this with a field whitelist, so a future transient field fails
  * the build instead of leaking into the file.
+ *
+ * Schema v2 (docs/tasks/T18.md) splits the single [session] of v1 into
+ * one slot per game mode — [freeSession] and [campaignSession] — so the
+ * two modes coexist without destroying each other, and adds [revision],
+ * the monotonic write counter of the serialized save writer. A slot is
+ * `null` when that mode has never been played (or was discarded); the
+ * Daily slot is reserved for T19 and is not part of this format yet.
  */
 data class SaveDocument(
     /** Format version of the document (docs/ARCHITECTURE.md). */
@@ -31,8 +38,19 @@ data class SaveDocument(
     /** Rules/content contract the document was produced against. */
     val rulesVersion: Int,
 
-    /** The game session to restore (Free or Campaign). */
-    val session: SavedSession,
+    /**
+     * Monotonic write counter (docs/tasks/T18.md): the writer stamps
+     * every document with the next revision and drops any document whose
+     * revision is not newer than the last written one, so an out-of-order
+     * or retried write can never regress the file.
+     */
+    val revision: Long,
+
+    /** Saved Free session slot; `null` when never played or discarded. */
+    val freeSession: SavedSession?,
+
+    /** Saved Campaign session slot; `null` when never played or discarded. */
+    val campaignSession: SavedSession?,
 
     /** Adventure progress per level (T15, point 3), in stable order. */
     val unlocks: List<SavedLevelProgress>,
@@ -47,8 +65,10 @@ data class SaveDocument(
     companion object {
         /**
          * Builds a document from the engine state plus the app-level data.
-         * The versions come from [SaveSchema]; the caller only supplies the
-         * session, the unlocks, the record and the preferences.
+         * The versions come from [SaveSchema] and the revision starts at
+         * zero; the state fills the slot matching its mode and leaves the
+         * other slot empty. The caller only supplies the unlocks, the
+         * record and the preferences.
          */
         fun fromEngine(
             state: GameState,
@@ -58,7 +78,9 @@ data class SaveDocument(
         ): SaveDocument = SaveDocument(
             schemaVersion = SaveSchema.SUPPORTED_SCHEMA_VERSION,
             rulesVersion = SaveSchema.RULES_VERSION,
-            session = SavedSession.fromEngine(state),
+            revision = 0L,
+            freeSession = if (state.mode == GameMode.FREE) SavedSession.fromEngine(state) else null,
+            campaignSession = if (state.mode == GameMode.CAMPAIGN) SavedSession.fromEngine(state) else null,
             unlocks = unlocks.map { SavedLevelProgress(it.levelId, it.completed, it.bestScore) },
             record = record,
             preferences = preferences,

@@ -44,8 +44,9 @@ class MainActivity : ComponentActivity() {
         // same store re-resolves the same instance with the same session.
         // T17 (docs/tasks/T17.md): the versioned save store is a process
         // singleton — DataStore forbids two live instances per file and the
-        // Activity is recreated on rotation. T18 connects the save
-        // triggers, so nothing reads or writes the file yet.
+        // Activity is recreated on rotation. T18 (docs/tasks/T18.md) reads
+        // the saved document at construction and saves after every accepted
+        // move, so the session survives the process.
         val saveStore = DataStoreGameSaveStore.shared(applicationContext)
         val viewModel: GameViewModel = ViewModelProvider(
             this,

@@ -1,17 +1,24 @@
 package dev.javiyt.blockgridrivals.app
 
+import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.javiyt.blockgridrivals.app.save.GameSaveStore
+import dev.javiyt.blockgridrivals.app.save.LoadResult
+import dev.javiyt.blockgridrivals.app.save.SaveDocument
+import dev.javiyt.blockgridrivals.app.save.SaveOutcome
+import dev.javiyt.blockgridrivals.app.save.SaveState
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.Cell
@@ -20,6 +27,7 @@ import dev.javiyt.blockgridrivals.engine.PlayAction
 import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.newGame
 import dev.javiyt.blockgridrivals.engine.play
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -48,12 +56,20 @@ import org.junit.runner.RunWith
  * release that preserves the tray, the streak and the deal state, and
  * the preview semantics (silhouette, candidate lines, validity) that
  * keep the tests independent from colors.
+ *
+ * T18 (docs/tasks/T18.md) adds the record of the Free end panel
+ * (AC-6), the save-failure banner with its retry (AC-3/D7) and the
+ * cancellation of the transient interaction on `ON_STOP` (AC-8/D8).
+ * The rule is [createAndroidComposeRule]: [GameRoot] installs a
+ * lifecycle observer (D8), which needs a real [ComponentActivity] as
+ * the lifecycle owner — the plain `createComposeRule` has no lifecycle
+ * owner and the observer would throw.
  */
 @RunWith(AndroidJUnit4::class)
 class GameScreenTest {
 
     @get:Rule
-    val composeTestRule = createComposeRule()
+    val composeTestRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun seedZeroPicksAAtOriginScoresTwoPointsAndExplainsTheOverlap() {
@@ -344,6 +360,121 @@ class GameScreenTest {
         assertCellClean(0, 0)
     }
 
+    @Test
+    fun onStopClearsTheTransientInteraction() {
+        // AC-8 (D8): going to the background cancels the transient
+        // interaction — the selection, the marked anchor and the
+        // rejection are view state and are cleared on `ON_STOP`. The
+        // stable state and the save never depend on the lifecycle: the
+        // save transaction ran in `submit`, when the pair was placed.
+        val viewModel = GameViewModel(FixedSeedSource(0L))
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+
+        // Place pairV at (0, 0), then select trioH and tap the occupied
+        // cell: the rejection is explained, the selection stays and the
+        // anchor (0, 0) is marked.
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_0_0").performClick()
+        composeTestRule.onNodeWithTag("tray_slot_1").performClick()
+        assertSlotSelected(1)
+        composeTestRule.onNodeWithTag("cell_0_0").performClick()
+        composeTestRule.onNodeWithTag("rejection_message").assertIsDisplayed()
+        assertAnchorMarked(0, 0)
+
+        // The app goes to the background: ON_STOP.
+        composeTestRule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+
+        // The transient interaction is cleared: no selection, no
+        // marked anchor, no rejection.
+        assertNotSlotSelected(1)
+        val anchorDescription = descriptionOf("cell_0_0")
+        assertFalse(
+            "the anchor should be cleared at (0, 0), was: $anchorDescription",
+            anchorDescription.contains(ANCHOR_MARKER),
+        )
+        composeTestRule.onAllNodesWithTag("rejection_message").assertCountEquals(0)
+
+        // The stable state is untouched: the placement survived and the
+        // save does not depend on ON_STOP.
+        assertEquals(2L, viewModel.state.value.points)
+        assertEquals(1L, viewModel.state.value.turn)
+        assertCellOccupied(0, 0)
+
+        // Coming back to the foreground keeps the clean view state.
+        composeTestRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        composeTestRule.onNodeWithText("Points: 2").assertIsDisplayed()
+        assertNotSlotSelected(1)
+    }
+
+    @Test
+    fun endPanelShowsTheRecordOfTheFreeSession() {
+        // AC-6: the Free end panel shows the result and the record —
+        // the app-level maximum of points, which survives the restart.
+        // The seam forces the terminal session (the fixture pattern of
+        // this file): seed 0 plays normally, seed 1 is the LOST one.
+        val viewModel = GameViewModel(SequenceSeedSource(0L, 1L)) { seed ->
+            if (seed == 1L) {
+                newGame(seed).copy(phase = GamePhase.LOST, points = 12)
+            } else {
+                newGame(seed)
+            }
+        }
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+
+        // One accepted move grows the record to the points of the
+        // session (the save is not involved: the record grows even
+        // without a store, AC-2).
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_0_0").performClick()
+        assertEquals(2L, viewModel.record.value)
+
+        // The forced end: the panel shows the final score and the
+        // record of the app, not the points of the new session.
+        viewModel.restart()
+        composeTestRule.onNodeWithTag("game_over").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Final score: 12").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("record_value").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Record: 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun saveFailureShowsTheBannerAndRetryClearsIt() {
+        // AC-3 (D7): a refused write publishes SaveState.Failed and the
+        // game shows the warning banner with its retry; the retry
+        // re-enqueues the retained snapshot — the game state is
+        // untouched and the action is not replayed.
+        val store = FlakySaveStore()
+        val viewModel = GameViewModel(FixedSeedSource(0L), saveStore = store)
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+
+        // The accepted move triggers the save, which fails.
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_0_0").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            viewModel.saveState.value is SaveState.Failed
+        }
+        composeTestRule.onNodeWithTag("save_warning").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("save_retry").assertIsDisplayed()
+        val stateAfterFailure = viewModel.state.value
+
+        // The retry rewrites the retained snapshot and the banner goes
+        // away; the game state is exactly the one after the failure.
+        composeTestRule.onNodeWithTag("save_retry").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            viewModel.saveState.value is SaveState.Saved
+        }
+        composeTestRule.onAllNodesWithTag("save_warning").assertCountEquals(0)
+        assertEquals(stateAfterFailure, viewModel.state.value)
+        assertEquals(1, store.savedDocuments.size)
+        assertEquals(1L, store.savedDocuments[0].revision)
+    }
+
     // region Assertion helpers (tag + content description, no colors).
 
     /** The slot [slot] must carry the selection marker. */
@@ -511,4 +642,25 @@ private class SequenceSeedSource(vararg seeds: Long) : SeedSource {
     private val remaining = ArrayDeque(seeds.toList())
 
     override fun nextSeed(): Long = remaining.removeFirst()
+}
+
+/**
+ * Save store that refuses the first write and accepts the rest,
+ * counting the documents that reach it (the T18 AC-3 journey: the
+ * banner appears, the retry rewrites the retained snapshot).
+ */
+private class FlakySaveStore : GameSaveStore {
+    val savedDocuments = mutableListOf<SaveDocument>()
+    private var failNext = true
+
+    override suspend fun save(document: SaveDocument): SaveOutcome {
+        if (failNext) {
+            failNext = false
+            return SaveOutcome.IoError(IOException("simulated write failure"))
+        }
+        savedDocuments += document
+        return SaveOutcome.Saved
+    }
+
+    override suspend fun load(): LoadResult = LoadResult.Absent
 }

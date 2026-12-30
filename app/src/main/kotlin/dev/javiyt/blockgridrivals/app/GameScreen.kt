@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,13 +38,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.javiyt.blockgridrivals.R
+import dev.javiyt.blockgridrivals.app.save.SaveState
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.CampaignProgress
@@ -111,6 +116,14 @@ private const val MINI_CELL_SIZE_DP = 12
  * is decided by the progress model ([CampaignProgressStore.nextLevelId]),
  * never by the UI, so L24 (the last level) shows the campaign close
  * instead of the next-level button (AC-2).
+ *
+ * T18 (docs/tasks/T18.md) adds: the Free record of the end panel
+ * (AC-6), the save-failure banner with its retry (AC-3/D7) and the
+ * cancellation of the transient interaction when the app goes to the
+ * background (AC-8/D8): on `ON_STOP` the selection, the marked anchor,
+ * the drag anchor and the rejection are cleared — they are view state,
+ * never persisted, and the save never depends on `onStop` (the save
+ * transaction runs in [GameViewModel.submit]).
  */
 @Composable
 fun GameRoot(
@@ -120,12 +133,32 @@ fun GameRoot(
     modifier: Modifier = Modifier,
 ) {
     val gameState by viewModel.state.collectAsState()
+    val record by viewModel.record.collectAsState()
+    val saveState by viewModel.saveState.collectAsState()
     var selectedSlot by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var selectedAnchorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var rejection by remember { mutableStateOf<PlayRejection?>(null) }
     var dragAnchor by remember { mutableStateOf<Anchor?>(null) }
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
+
+    // AC-8 (D8): going to the background cancels the transient
+    // interaction — the selection, the marked anchor, the drag and the
+    // rejection are view state and are cleared on `ON_STOP`. The save
+    // does not depend on this observer (it runs in `submit`).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                selectedSlot = NO_SELECTION
+                selectedAnchorPacked = NO_SELECTION
+                dragAnchor = null
+                rejection = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // The successor of the campaign level (T16, point 2): the model
     // decides it, never the UI. `null` for the last level (L24 — the
@@ -224,6 +257,9 @@ fun GameRoot(
         nextLevelId = nextLevelId,
         onBackToMap = onBackToMap,
         onNextLevel = onNextLevel,
+        record = record,
+        saveFailed = saveState is SaveState.Failed,
+        onRetrySave = { viewModel.retrySave() },
         modifier = modifier,
     )
 }
@@ -259,6 +295,11 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * result with retry, map and — on a victory with a successor — the next
  * level; the last level (L24) shows the campaign close instead (point 2,
  * AC-2). The Free session keeps its terminal panel untouched.
+ *
+ * T18 (docs/tasks/T18.md) adds [record] — the Free record line of the
+ * terminal panel (AC-6) — and the save-failure banner with [onRetrySave]
+ * (AC-3/D7): when the last write failed, the banner warns and offers a
+ * retry that rewrites the retained snapshot without replaying the move.
  */
 @Composable
 fun GameScreen(
@@ -276,6 +317,9 @@ fun GameScreen(
     nextLevelId: String? = null,
     onBackToMap: () -> Unit = {},
     onNextLevel: (String) -> Unit = {},
+    record: Long = 0L,
+    saveFailed: Boolean = false,
+    onRetrySave: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
@@ -368,6 +412,28 @@ fun GameScreen(
                 modifier = Modifier.testTag("rejection_message"),
             )
         }
+        if (saveFailed) {
+            // The save-failure banner (T18, AC-3/D7): the last write
+            // failed; «Retry» rewrites the retained snapshot through
+            // the model — the game action is never replayed.
+            Spacer(Modifier.height(SECTION_GAP_DP.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.save_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("save_warning"),
+                )
+                Button(
+                    onClick = onRetrySave,
+                    modifier = Modifier.testTag("save_retry"),
+                ) {
+                    Text(text = stringResource(R.string.save_retry))
+                }
+            }
+        }
         if (gameState.phase == GamePhase.LOST) {
             if (gameState.mode == GameMode.CAMPAIGN) {
                 // The campaign defeat (T16, point 2): the defeat
@@ -400,8 +466,8 @@ fun GameScreen(
                     }
                 }
             } else {
-                // The Free terminal panel stays untouched (T09):
-                // «game_over», the final score and «Another game».
+                // The Free terminal panel (T09) plus the Free record
+                // of T18 (AC-6): result, record and «Another game».
                 Spacer(Modifier.height(SECTION_GAP_DP.dp))
                 Text(
                     text = stringResource(R.string.game_over),
@@ -412,6 +478,11 @@ fun GameScreen(
                     text = stringResource(R.string.final_score, gameState.points),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.testTag("final_score"),
+                )
+                Text(
+                    text = stringResource(R.string.record_label, record),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("record_value"),
                 )
                 Button(
                     onClick = onRestart,

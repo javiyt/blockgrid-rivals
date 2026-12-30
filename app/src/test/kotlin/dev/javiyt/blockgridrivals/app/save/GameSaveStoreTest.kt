@@ -34,6 +34,8 @@ import org.junit.rules.TemporaryFolder
  * - AC-1: a Free session at turn 3 with a renewed tray and a campaign
  *   terminal (L01 won with its recorded trace) come back identical, and
  *   the next draw from the restored generator matches.
+ * - T18 (AC-4): the two mode slots coexist in one stored document and
+ *   come back independently.
  * - AC-2: a truncated file loads as [LoadResult.Corrupted] and the caller
  *   can start clean; a future schema version loads as
  *   [LoadResult.FutureVersion] and blocks overwrites, byte-identical.
@@ -81,13 +83,36 @@ class GameSaveStoreTest {
         val save = (result as LoadResult.Success).save
 
         // AC-1: the session comes back identical ...
-        assertEquals(state, save.state)
+        assertEquals(state, save.freeState)
         assertEquals(document, save.document)
         assertEquals(listOf(LevelProgress("L01", completed = true, bestScore = 16L)), save.unlocks)
 
         // ... and the next draw from the restored generator matches the
         // live one (piece and next state; docs/RULES.md dealing).
-        assertEquals(draw(state.deal.state), draw(save.state.deal.state))
+        assertEquals(draw(state.deal.state), draw(requireNotNull(save.freeState).deal.state))
+    }
+
+    @Test
+    fun `both mode slots survive save and load`() {
+        // T18 AC-4: one stored document carries a Free session and a
+        // campaign session; neither destroys the other.
+        val freeState = freeStateAtTurn3()
+        val campaign = realCampaign()
+        val campaignState = newCampaignGame(campaign.levels.first { it.id == "L01" }, campaign.version)
+        val document = SaveDocument.fromEngine(freeState).copy(
+            revision = 5L,
+            campaignSession = SavedSession.fromEngine(campaignState),
+        )
+
+        val store = newStore()
+        assertEquals(SaveOutcome.Saved, runBlocking { store.save(document) })
+
+        val result = runBlocking { store.load() }
+        assertTrue("expected Success but got $result", result is LoadResult.Success)
+        val save = (result as LoadResult.Success).save
+        assertEquals(document, save.document)
+        assertEquals(freeState, save.freeState)
+        assertEquals(campaignState, save.campaignState)
     }
 
     @Test
@@ -114,8 +139,8 @@ class GameSaveStoreTest {
         val result = runBlocking { store.load() }
         assertTrue("expected Success but got $result", result is LoadResult.Success)
         val save = (result as LoadResult.Success).save
-        assertEquals(state, save.state)
-        assertEquals(state.campaign, save.state.campaign)
+        assertEquals(state, save.campaignState)
+        assertEquals(state.campaign, save.campaignState?.campaign)
     }
 
     @Test
@@ -143,21 +168,25 @@ class GameSaveStoreTest {
         assertEquals(SaveOutcome.Saved, runBlocking { restarted.save(fresh) })
         val result = runBlocking { restarted.load() }
         assertTrue("expected Success after recovery but got $result", result is LoadResult.Success)
-        assertEquals(fresh.session.toEngine(), (result as LoadResult.Success).save.state)
+        assertEquals(
+            requireNotNull(fresh.freeSession).toEngine(),
+            (result as LoadResult.Success).save.freeState,
+        )
     }
 
     @Test
     fun `a future version is preserved and blocks overwrites`() {
-        // Simulate a newer build: write the v2 fixture into the store file
-        // through the same DataStore instance (one instance per file).
+        // Simulate a newer build: write the v3 fixture (the current v2
+        // shape with a newer version) into the store file through the
+        // same DataStore instance (one instance per file).
         val file = File(temporaryFolder.root, DataStoreGameSaveStore.FILE_NAME)
         val dataStore = PreferenceDataStoreFactory.create(produceFile = { file })
         val store = DataStoreGameSaveStore(dataStore, file)
-        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v2_future.txt") } }
+        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v3_future.txt") } }
         val bytesBefore = file.readBytes()
 
         val result = runBlocking { store.load() }
-        assertEquals(LoadResult.FutureVersion(2), result)
+        assertEquals(LoadResult.FutureVersion(3), result)
 
         // AC-2: an older build must not clobber the newer file.
         val outcome = runBlocking { store.save(SaveDocument.fromEngine(newGame(0L))) }

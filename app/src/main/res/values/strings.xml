@@ -96,4 +96,28 @@
     <string name="retry_level">Retry</string>
     <string name="back_to_map">Map</string>
     <string name="next_level">Next level</string>
+
+    <!-- Resume and save protection (T18): «Continue» and «New game»
+         appear on Home while a session of the mode is saved and
+         playing; «New game» asks for confirmation before discarding
+         the saved session (AC-5). The save-issue notices explain a
+         corrupt document (with the explicit reset), a future version
+         or an unreadable file (AC-8). -->
+    <string name="home_continue">Continue</string>
+    <string name="home_new_game">New game</string>
+    <string name="discard_dialog_title">Start a new game?</string>
+    <string name="discard_dialog_message">Your saved game will be discarded and cannot be recovered.</string>
+    <string name="discard_confirm">Discard and start</string>
+    <string name="discard_cancel">Cancel</string>
+    <string name="save_corrupted_notice">The saved game was damaged and could not be loaded. Reset to enable saving again.</string>
+    <string name="save_reset">Reset</string>
+    <string name="save_future_notice">The saved game comes from a newer version of the app. It is preserved and saving stays blocked.</string>
+    <string name="save_io_notice">The saved game could not be read. Starting fresh.</string>
+
+    <!-- T18: the Free record of the end panel (AC-6) and the
+         save-failure banner with its retry (AC-3): the retry
+         rewrites the retained snapshot, never replaying the move. -->
+    <string name="record_label">Record: %1$d</string>
+    <string name="save_failed">The game could not be saved.</string>
+    <string name="save_retry">Retry</string>
 </resources>

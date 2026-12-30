@@ -22,7 +22,8 @@ sealed class ParseResult {
 }
 
 /**
- * Pure text codec for the versioned save document (docs/tasks/T17.md).
+ * Pure text codec for the versioned save document (docs/tasks/T17.md,
+ * docs/tasks/T18.md).
  *
  * The format is a deterministic, line-oriented `key=value` document with
  * `#` comment lines, chosen so a save file stays readable in tests and in
@@ -31,10 +32,23 @@ sealed class ParseResult {
  * unknown key, duplicate key or malformed value, and the limits of
  * [SaveSchema] bound the work done on untrusted input.
  *
+ * Schema v2 (docs/tasks/T18.md) carries one slot per game mode: the keys
+ * of the Free session are prefixed with `free.` and the keys of the
+ * Campaign session with `campaign.`, so both modes coexist in one file.
+ * The document also carries `revision`, the monotonic write counter of
+ * the serialized save writer. A v1 document (one unsuffixed session) is
+ * migrated on read: its session becomes the slot matching its mode and
+ * the revision starts at zero. Documents of a newer schema version are
+ * parsed with the current shape and classified by [SaveValidator] as
+ * [LoadResult.FutureVersion], never downgraded.
+ *
  * Serialization is deterministic: the same document always produces the
  * same bytes, which the round-trip tests rely on.
  */
 object SaveSerializer {
+
+    /** Raised inside the slot parsers with the first malformed-value reason. */
+    private class SaveInvalid(val reason: String) : Exception(reason)
 
     /** Renders [document] as a save file. Deterministic. */
     fun serialize(document: SaveDocument): String = buildString {
@@ -42,49 +56,16 @@ object SaveSerializer {
             "# BlockGrid Rivals save — schema v${document.schemaVersion}, " +
                 "rules v${document.rulesVersion}.",
         )
-        appendLine("# Format and keys documented in docs/tasks/T17.md; '#' lines are comments.")
+        appendLine("# Format and keys documented in docs/tasks/T18.md; '#' lines are comments.")
         appendLine("${SaveSchema.KEY_SCHEMA_VERSION}=${document.schemaVersion}")
         appendLine("${SaveSchema.KEY_RULES_VERSION}=${document.rulesVersion}")
+        appendLine("${SaveSchema.KEY_REVISION}=${document.revision}")
 
-        val session = document.session
-        appendLine("${SaveSchema.KEY_MODE}=${session.mode.name}")
-        appendLine("${SaveSchema.KEY_PHASE}=${session.phase.name}")
-        appendLine("${SaveSchema.KEY_END_REASON}=${session.endReason.name}")
-        appendLine("${SaveSchema.KEY_TURN}=${session.turn}")
-        appendLine("${SaveSchema.KEY_POINTS}=${session.points}")
-        appendLine("${SaveSchema.KEY_STREAK}=${session.streak}")
-        appendLine("${SaveSchema.KEY_BOARD}=${session.board.joinToString("/")}")
-        appendLine("${SaveSchema.KEY_SEED}=${session.seed}")
-        appendLine("${SaveSchema.KEY_DEAL_STATE}=${session.dealState}")
-        appendLine(
-            "${SaveSchema.KEY_TRAY}=" +
-                session.tray.joinToString(",") { id -> id?.toString() ?: SaveSchema.EMPTY },
-        )
-
-        session.campaign?.let { campaign ->
-            appendLine("${SaveSchema.KEY_LEVEL_ID}=${campaign.levelId}")
-            appendLine("${SaveSchema.KEY_CONTENT_VERSION}=${campaign.contentVersion}")
-            appendLine(
-                "${SaveSchema.KEY_TRAYS}=" +
-                    if (campaign.trays.isEmpty()) {
-                        SaveSchema.EMPTY
-                    } else {
-                        campaign.trays.joinToString("|") { batch -> batch.joinToString(",") }
-                    },
-            )
-            appendLine("${SaveSchema.KEY_GOAL_LINES}=${campaign.goalLines}")
-            appendLine("${SaveSchema.KEY_GOAL_GEMS}=${campaign.goalGems}")
-            appendLine("${SaveSchema.KEY_BATCH_INDEX}=${campaign.batchIndex}")
-            appendLine("${SaveSchema.KEY_LINES}=${campaign.lines}")
-            appendLine("${SaveSchema.KEY_GEMS}=${campaign.gems}")
-            appendLine(
-                "${SaveSchema.KEY_REMAINING_GEMS}=" +
-                    if (campaign.remainingGems.isEmpty()) {
-                        SaveSchema.EMPTY
-                    } else {
-                        campaign.remainingGems.joinToString(";") { "${it.row},${it.column}" }
-                    },
-            )
+        document.freeSession?.let { session ->
+            appendSlot(this, SaveSchema.SLOT_PREFIX_FREE, session)
+        }
+        document.campaignSession?.let { session ->
+            appendSlot(this, SaveSchema.SLOT_PREFIX_CAMPAIGN, session)
         }
 
         appendLine(
@@ -101,6 +82,49 @@ object SaveSerializer {
 
         document.preferences.toSortedMap().forEach { (key, value) ->
             appendLine("${SaveSchema.PREFIX_PREFERENCE}$key=$value")
+        }
+    }
+
+    /** Appends one session slot under [prefix]; deterministic key order. */
+    private fun appendSlot(out: StringBuilder, prefix: String, session: SavedSession) {
+        out.appendLine("$prefix${SaveSchema.KEY_MODE}=${session.mode.name}")
+        out.appendLine("$prefix${SaveSchema.KEY_PHASE}=${session.phase.name}")
+        out.appendLine("$prefix${SaveSchema.KEY_END_REASON}=${session.endReason.name}")
+        out.appendLine("$prefix${SaveSchema.KEY_TURN}=${session.turn}")
+        out.appendLine("$prefix${SaveSchema.KEY_POINTS}=${session.points}")
+        out.appendLine("$prefix${SaveSchema.KEY_STREAK}=${session.streak}")
+        out.appendLine("$prefix${SaveSchema.KEY_BOARD}=${session.board.joinToString("/")}")
+        out.appendLine("$prefix${SaveSchema.KEY_SEED}=${session.seed}")
+        out.appendLine("$prefix${SaveSchema.KEY_DEAL_STATE}=${session.dealState}")
+        out.appendLine(
+            "$prefix${SaveSchema.KEY_TRAY}=" +
+                session.tray.joinToString(",") { id -> id?.toString() ?: SaveSchema.EMPTY },
+        )
+
+        session.campaign?.let { campaign ->
+            out.appendLine("$prefix${SaveSchema.KEY_LEVEL_ID}=${campaign.levelId}")
+            out.appendLine("$prefix${SaveSchema.KEY_CONTENT_VERSION}=${campaign.contentVersion}")
+            out.appendLine(
+                "$prefix${SaveSchema.KEY_TRAYS}=" +
+                    if (campaign.trays.isEmpty()) {
+                        SaveSchema.EMPTY
+                    } else {
+                        campaign.trays.joinToString("|") { batch -> batch.joinToString(",") }
+                    },
+            )
+            out.appendLine("$prefix${SaveSchema.KEY_GOAL_LINES}=${campaign.goalLines}")
+            out.appendLine("$prefix${SaveSchema.KEY_GOAL_GEMS}=${campaign.goalGems}")
+            out.appendLine("$prefix${SaveSchema.KEY_BATCH_INDEX}=${campaign.batchIndex}")
+            out.appendLine("$prefix${SaveSchema.KEY_LINES}=${campaign.lines}")
+            out.appendLine("$prefix${SaveSchema.KEY_GEMS}=${campaign.gems}")
+            out.appendLine(
+                "$prefix${SaveSchema.KEY_REMAINING_GEMS}=" +
+                    if (campaign.remainingGems.isEmpty()) {
+                        SaveSchema.EMPTY
+                    } else {
+                        campaign.remainingGems.joinToString(";") { "${it.row},${it.column}" }
+                    },
+            )
         }
     }
 
@@ -146,7 +170,7 @@ object SaveSerializer {
     }
 
     private fun isKnownKey(key: String): Boolean =
-        key in SaveSchema.PAYLOAD_KEYS || key.startsWith(SaveSchema.PREFIX_PREFERENCE)
+        key in SaveSchema.KNOWN_KEYS || key.startsWith(SaveSchema.PREFIX_PREFERENCE)
 
     private fun Map<String, String>.longValue(key: String): Long? = this[key]?.toLongOrNull()
 
@@ -155,90 +179,6 @@ object SaveSerializer {
             ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_SCHEMA_VERSION}")
         val rulesVersion = values[SaveSchema.KEY_RULES_VERSION]?.toIntOrNull()
             ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_RULES_VERSION}")
-
-        val mode = when (values[SaveSchema.KEY_MODE]) {
-            null -> return ParseResult.Invalid("missing ${SaveSchema.KEY_MODE}")
-            "FREE" -> GameMode.FREE
-            "CAMPAIGN" -> GameMode.CAMPAIGN
-            else -> return ParseResult.Invalid("unknown mode: ${values[SaveSchema.KEY_MODE]}")
-        }
-        val phase = when (values[SaveSchema.KEY_PHASE]) {
-            null -> return ParseResult.Invalid("missing ${SaveSchema.KEY_PHASE}")
-            "PLAYING" -> GamePhase.PLAYING
-            "WON" -> GamePhase.WON
-            "LOST" -> GamePhase.LOST
-            else -> return ParseResult.Invalid("unknown phase: ${values[SaveSchema.KEY_PHASE]}")
-        }
-        val endReason = when (values[SaveSchema.KEY_END_REASON]) {
-            null -> return ParseResult.Invalid("missing ${SaveSchema.KEY_END_REASON}")
-            "NONE" -> EndReason.NONE
-            "VICTORY" -> EndReason.VICTORY
-            "OUT_OF_BATCHES" -> EndReason.OUT_OF_BATCHES
-            "BLOCKED" -> EndReason.BLOCKED
-            else -> return ParseResult.Invalid("unknown end reason: ${values[SaveSchema.KEY_END_REASON]}")
-        }
-
-        val turn = values.longValue(SaveSchema.KEY_TURN)
-            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_TURN}")
-        val points = values.longValue(SaveSchema.KEY_POINTS)
-            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_POINTS}")
-        val streak = values[SaveSchema.KEY_STREAK]?.toIntOrNull()
-            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_STREAK}")
-
-        val board = parseBoard(values[SaveSchema.KEY_BOARD])
-            ?: return ParseResult.Invalid(
-                "${SaveSchema.KEY_BOARD} must be ${Board.SIZE} rows of ${Board.SIZE} '.'/'X' characters",
-            )
-
-        val seed = values.longValue(SaveSchema.KEY_SEED)
-            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_SEED}")
-        val dealState = values.longValue(SaveSchema.KEY_DEAL_STATE)
-            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_DEAL_STATE}")
-
-        val tray = parseTray(values[SaveSchema.KEY_TRAY])
-            ?: return ParseResult.Invalid("${SaveSchema.KEY_TRAY} must be three comma-separated IDs or '-'")
-
-        var campaign: SavedCampaign? = null
-        if (mode == GameMode.FREE) {
-            val stray = SaveSchema.CAMPAIGN_KEYS.firstOrNull { it in values }
-            if (stray != null) {
-                return ParseResult.Invalid("campaign key $stray present in a Free document")
-            }
-        } else {
-            val levelId = values[SaveSchema.KEY_LEVEL_ID]
-            if (levelId.isNullOrEmpty()) {
-                return ParseResult.Invalid("missing or empty ${SaveSchema.KEY_LEVEL_ID}")
-            }
-            val contentVersion = values[SaveSchema.KEY_CONTENT_VERSION]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_CONTENT_VERSION}")
-            val trays = parseTrays(values[SaveSchema.KEY_TRAYS])
-                ?: return ParseResult.Invalid("${SaveSchema.KEY_TRAYS} must be '-' or batches of three IDs separated by '|'")
-            val goalLines = values[SaveSchema.KEY_GOAL_LINES]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_GOAL_LINES}")
-            val goalGems = values[SaveSchema.KEY_GOAL_GEMS]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_GOAL_GEMS}")
-            val batchIndex = values[SaveSchema.KEY_BATCH_INDEX]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_BATCH_INDEX}")
-            val lines = values[SaveSchema.KEY_LINES]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_LINES}")
-            val gems = values[SaveSchema.KEY_GEMS]?.toIntOrNull()
-                ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_GEMS}")
-            val remainingGems = parseCells(values[SaveSchema.KEY_REMAINING_GEMS])
-                ?: return ParseResult.Invalid(
-                    "${SaveSchema.KEY_REMAINING_GEMS} must be '-' or 'row,column' pairs separated by ';'",
-                )
-            campaign = SavedCampaign(
-                levelId = levelId,
-                contentVersion = contentVersion,
-                trays = trays,
-                goalLines = goalLines,
-                goalGems = goalGems,
-                batchIndex = batchIndex,
-                lines = lines,
-                gems = gems,
-                remainingGems = remainingGems,
-            )
-        }
 
         val unlocks = parseUnlocks(values[SaveSchema.KEY_UNLOCKS])
             ?: return ParseResult.Invalid(
@@ -261,28 +201,249 @@ object SaveSerializer {
             preferences[name] = value
         }
 
-        val session = SavedSession(
-            mode = mode,
-            phase = phase,
-            endReason = endReason,
-            board = board,
-            seed = seed,
-            dealState = dealState,
-            tray = tray,
-            turn = turn,
-            points = points,
-            streak = streak,
-            campaign = campaign,
-        )
+        // The version gate lives in the validator, but the shape dispatch
+        // lives here: v1 carries one unsuffixed session, v2 carries one
+        // slot per mode. A newer version is parsed with the current shape
+        // and the validator classifies it as future (never downgraded).
+        return when {
+            schemaVersion < 1 -> ParseResult.Invalid("unsupported schema version: $schemaVersion")
+            schemaVersion == 1 -> parseLegacy(values, rulesVersion, unlocks, record, preferences)
+            else -> parseCurrent(values, schemaVersion, rulesVersion, unlocks, record, preferences)
+        }
+    }
+
+    /**
+     * Parses a schema v1 document (one unsuffixed session) and migrates
+     * it to v2: the session becomes the slot matching its mode and the
+     * revision starts at zero (docs/tasks/T18.md). Slot-prefixed keys and
+     * the revision key are not part of v1 and are rejected.
+     */
+    private fun parseLegacy(
+        values: Map<String, String>,
+        rulesVersion: Int,
+        unlocks: List<SavedLevelProgress>,
+        record: Long,
+        preferences: Map<String, String>,
+    ): ParseResult {
+        if (SaveSchema.KEY_REVISION in values) {
+            return ParseResult.Invalid("${SaveSchema.KEY_REVISION} is not part of schema v1")
+        }
+        val slotKey = values.keys.firstOrNull { SaveSchema.slotKeyOf(it) != null }
+        if (slotKey != null) {
+            return ParseResult.Invalid("slot key $slotKey is not part of schema v1")
+        }
+
+        val session = try {
+            parseSession(values, "")
+        } catch (invalid: SaveInvalid) {
+            return ParseResult.Invalid(invalid.reason)
+        }
+        val migrated = if (session.mode == GameMode.CAMPAIGN) {
+            val campaign = try {
+                parseCampaign(values, "")
+            } catch (invalid: SaveInvalid) {
+                return ParseResult.Invalid(invalid.reason)
+            }
+            session.copy(campaign = campaign)
+        } else {
+            // A Free session must not carry campaign keys (v1 rule).
+            val stray = SaveSchema.CAMPAIGN_KEYS.firstOrNull { it in values }
+            if (stray != null) {
+                return ParseResult.Invalid("campaign key $stray present in a Free document")
+            }
+            session
+        }
         return ParseResult.Success(
             SaveDocument(
-                schemaVersion = schemaVersion,
+                schemaVersion = SaveSchema.SUPPORTED_SCHEMA_VERSION,
                 rulesVersion = rulesVersion,
-                session = session,
+                revision = 0L,
+                freeSession = if (migrated.mode == GameMode.FREE) migrated else null,
+                campaignSession = if (migrated.mode == GameMode.CAMPAIGN) migrated else null,
                 unlocks = unlocks,
                 record = record,
                 preferences = preferences,
             ),
+        )
+    }
+
+    /**
+     * Parses a schema v2 document: one slot per game mode plus the
+     * revision. Flat v1 session keys are rejected; a missing slot is
+     * `null`, and a slot whose keys are present must be complete.
+     */
+    private fun parseCurrent(
+        values: Map<String, String>,
+        schemaVersion: Int,
+        rulesVersion: Int,
+        unlocks: List<SavedLevelProgress>,
+        record: Long,
+        preferences: Map<String, String>,
+    ): ParseResult {
+        val revision = values.longValue(SaveSchema.KEY_REVISION)
+            ?: return ParseResult.Invalid("missing or non-integer ${SaveSchema.KEY_REVISION}")
+        if (revision < 0) {
+            return ParseResult.Invalid("negative ${SaveSchema.KEY_REVISION}: $revision")
+        }
+        val flatKey = values.keys.firstOrNull { it in SaveSchema.LEGACY_SESSION_KEYS }
+        if (flatKey != null) {
+            return ParseResult.Invalid("flat session key $flatKey is not part of schema v2")
+        }
+
+        val free = try {
+            parseSlot(values, SaveSchema.SLOT_PREFIX_FREE, "free")
+        } catch (invalid: SaveInvalid) {
+            return ParseResult.Invalid(invalid.reason)
+        }
+        val campaign = try {
+            parseSlot(values, SaveSchema.SLOT_PREFIX_CAMPAIGN, "campaign")
+        } catch (invalid: SaveInvalid) {
+            return ParseResult.Invalid(invalid.reason)
+        }
+
+        return ParseResult.Success(
+            SaveDocument(
+                schemaVersion = schemaVersion,
+                rulesVersion = rulesVersion,
+                revision = revision,
+                freeSession = free,
+                campaignSession = campaign,
+                unlocks = unlocks,
+                record = record,
+                preferences = preferences,
+            ),
+        )
+    }
+
+    /**
+     * Parses one slot under [prefix]. Returns `null` when the slot is
+     * absent (no key of the slot at all); a slot whose mode key is
+     * present must carry every session key, and a CAMPAIGN session must
+     * carry its campaign keys. [failure] carries the first error.
+     */
+    private fun parseSlot(
+        values: Map<String, String>,
+        prefix: String,
+        slotName: String,
+    ): SavedSession? {
+        val modeKey = prefix + SaveSchema.KEY_MODE
+        val hasSlotKey = values.keys.any { it.startsWith(prefix) }
+        if (modeKey !in values) {
+            if (hasSlotKey) {
+                throw SaveInvalid("$slotName slot is missing ${SaveSchema.KEY_MODE}")
+            }
+            return null
+        }
+        val session = parseSession(values, prefix)
+        if (session.mode == GameMode.CAMPAIGN) {
+            val campaign = parseCampaign(values, prefix)
+            return session.copy(campaign = campaign)
+        }
+        // A Free session must not carry campaign keys (v1 rule, per slot).
+        val stray = SaveSchema.CAMPAIGN_KEYS.firstOrNull { prefix + it in values }
+        if (stray != null) {
+            throw SaveInvalid("campaign key $stray present in the $slotName slot")
+        }
+        return session
+    }
+
+    /**
+     * Parses the ten session keys under [prefix] (empty prefix for the
+     * flat v1 shape). Returns the session without campaign data; the
+     * caller attaches [SavedCampaign] for CAMPAIGN sessions.
+     */
+    private fun parseSession(values: Map<String, String>, prefix: String): SavedSession {
+        val mode = when (values[prefix + SaveSchema.KEY_MODE]) {
+            null -> throw SaveInvalid("missing ${prefix}${SaveSchema.KEY_MODE}")
+            "FREE" -> GameMode.FREE
+            "CAMPAIGN" -> GameMode.CAMPAIGN
+            else -> throw SaveInvalid("unknown mode: ${values[prefix + SaveSchema.KEY_MODE]}")
+        }
+        val phase = when (values[prefix + SaveSchema.KEY_PHASE]) {
+            null -> throw SaveInvalid("missing ${prefix}${SaveSchema.KEY_PHASE}")
+            "PLAYING" -> GamePhase.PLAYING
+            "WON" -> GamePhase.WON
+            "LOST" -> GamePhase.LOST
+            else -> throw SaveInvalid("unknown phase: ${values[prefix + SaveSchema.KEY_PHASE]}")
+        }
+        val endReason = when (values[prefix + SaveSchema.KEY_END_REASON]) {
+            null -> throw SaveInvalid("missing ${prefix}${SaveSchema.KEY_END_REASON}")
+            "NONE" -> EndReason.NONE
+            "VICTORY" -> EndReason.VICTORY
+            "OUT_OF_BATCHES" -> EndReason.OUT_OF_BATCHES
+            "BLOCKED" -> EndReason.BLOCKED
+            else -> throw SaveInvalid("unknown end reason: ${values[prefix + SaveSchema.KEY_END_REASON]}")
+        }
+
+        val turn = values.longValue(prefix + SaveSchema.KEY_TURN)
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_TURN}")
+        val points = values.longValue(prefix + SaveSchema.KEY_POINTS)
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_POINTS}")
+        val streak = values[prefix + SaveSchema.KEY_STREAK]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_STREAK}")
+
+        val board = parseBoard(values[prefix + SaveSchema.KEY_BOARD])
+            ?: throw SaveInvalid(
+                "${prefix}${SaveSchema.KEY_BOARD} must be ${Board.SIZE} rows of ${Board.SIZE} '.'/'X' characters",
+            )
+
+        val seed = values.longValue(prefix + SaveSchema.KEY_SEED)
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_SEED}")
+        val dealState = values.longValue(prefix + SaveSchema.KEY_DEAL_STATE)
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_DEAL_STATE}")
+
+        val tray = parseTray(values[prefix + SaveSchema.KEY_TRAY])
+            ?: throw SaveInvalid("${prefix}${SaveSchema.KEY_TRAY} must be three comma-separated IDs or '-'")
+
+        return SavedSession(
+                mode = mode,
+                phase = phase,
+                endReason = endReason,
+                board = board,
+                seed = seed,
+                dealState = dealState,
+                tray = tray,
+                turn = turn,
+                points = points,
+                streak = streak,
+            campaign = null,
+        )
+    }
+
+    /** Parses the campaign keys of a CAMPAIGN session under [prefix]. */
+    private fun parseCampaign(values: Map<String, String>, prefix: String): SavedCampaign {
+        val levelId = values[prefix + SaveSchema.KEY_LEVEL_ID]
+        if (levelId.isNullOrEmpty()) {
+            throw SaveInvalid("missing or empty ${prefix}${SaveSchema.KEY_LEVEL_ID}")
+        }
+        val contentVersion = values[prefix + SaveSchema.KEY_CONTENT_VERSION]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_CONTENT_VERSION}")
+        val trays = parseTrays(values[prefix + SaveSchema.KEY_TRAYS])
+            ?: throw SaveInvalid("${prefix}${SaveSchema.KEY_TRAYS} must be '-' or batches of three IDs separated by '|'")
+        val goalLines = values[prefix + SaveSchema.KEY_GOAL_LINES]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_GOAL_LINES}")
+        val goalGems = values[prefix + SaveSchema.KEY_GOAL_GEMS]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_GOAL_GEMS}")
+        val batchIndex = values[prefix + SaveSchema.KEY_BATCH_INDEX]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_BATCH_INDEX}")
+        val lines = values[prefix + SaveSchema.KEY_LINES]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_LINES}")
+        val gems = values[prefix + SaveSchema.KEY_GEMS]?.toIntOrNull()
+            ?: throw SaveInvalid("missing or non-integer ${prefix}${SaveSchema.KEY_GEMS}")
+        val remainingGems = parseCells(values[prefix + SaveSchema.KEY_REMAINING_GEMS])
+            ?: throw SaveInvalid(
+                "${prefix}${SaveSchema.KEY_REMAINING_GEMS} must be '-' or 'row,column' pairs separated by ';'",
+            )
+        return SavedCampaign(
+                levelId = levelId,
+                contentVersion = contentVersion,
+                trays = trays,
+                goalLines = goalLines,
+                goalGems = goalGems,
+                batchIndex = batchIndex,
+                lines = lines,
+                gems = gems,
+            remainingGems = remainingGems,
         )
     }
 

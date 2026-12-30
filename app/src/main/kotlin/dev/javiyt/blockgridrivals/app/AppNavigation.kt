@@ -2,12 +2,14 @@ package dev.javiyt.blockgridrivals.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import dev.javiyt.blockgridrivals.engine.GameMode
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 
 /**
@@ -68,6 +70,14 @@ private val AppRouteSaver = Saver<AppRoute, String>(
  * rejects a locked level, so direct navigation can never open one
  * (T15, point 3). The route to [AppRoute.CampaignGame] changes only
  * when the session actually started.
+ *
+ * T18 (docs/tasks/T18.md, AC-5/AC-7): Home observes the saved sessions
+ * of the model — «Continue» resumes the saved Free or campaign session
+ * and the route changes only when the session is actually restored;
+ * the confirmed «New game» discards the saved Free session first. The
+ * save-issue notices (corrupt, future version, IO error) are wired to
+ * the explicit reset of the model. Back keeps pausing the session: the
+ * ViewModel and the session survive the route change.
  */
 @Composable
 fun AppRoot(
@@ -79,6 +89,8 @@ fun AppRoot(
         mutableStateOf<AppRoute>(AppRoute.Home)
     }
     val progressStore = viewModel.progressStore
+    val savedSessions by viewModel.savedSessions.collectAsState()
+    val saveIssue by viewModel.saveIssue.collectAsState()
 
     // Keep the Back behavior: Back returns to Home from every route but
     // Home, where the system Back keeps exiting the app.
@@ -98,6 +110,42 @@ fun AppRoot(
             },
             onAdventure = { route = AppRoute.ChapterMap },
             modifier = modifier,
+            canContinueFree = savedSessions.canContinueFree,
+            onContinueFree = {
+                // «Continue» restores the saved Free session (T18,
+                // AC-1/AC-5); the route changes only when the session
+                // is actually restored.
+                if (viewModel.resumeFree()) {
+                    route = AppRoute.FreeGame
+                }
+            },
+            onNewGameFree = {
+                // The confirmed «New game» discards the saved Free
+                // session (T18, AC-5) and starts a fresh one; the
+                // discard is a document without the Free slot, so the
+                // paused session never comes back. `forceNew` avoids
+                // resuming a stale playing session still published.
+                viewModel.discardSave(GameMode.FREE)
+                viewModel.startFree(forceNew = true)
+                route = AppRoute.FreeGame
+            },
+            canContinueCampaign = savedSessions.campaign != null,
+            onContinueCampaign = {
+                // «Continue» resumes the saved campaign level (T18,
+                // AC-7): the level is resolved from the loaded catalog
+                // and the model respects the unlock gate. The route
+                // changes only when the session is actually restored.
+                val resume = savedSessions.campaign
+                val campaign = (campaignResult as? CampaignLoadResult.Success)?.campaign
+                if (resume != null && campaign != null) {
+                    val level = campaign.levels.firstOrNull { it.id == resume.levelId }
+                    if (level != null && viewModel.resumeCampaign(level)) {
+                        route = AppRoute.CampaignGame(level.id)
+                    }
+                }
+            },
+            saveIssue = saveIssue,
+            onResetCorruptedSave = { viewModel.resetCorruptedSave() },
         )
 
         AppRoute.ChapterMap -> ChapterMapScreen(
