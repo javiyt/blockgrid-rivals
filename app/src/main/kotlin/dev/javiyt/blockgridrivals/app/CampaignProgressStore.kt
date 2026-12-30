@@ -109,6 +109,20 @@ class CampaignProgressStore(
     }
 
     /**
+     * The successor of [levelId] in the global order (docs/tasks/T16.md,
+     * point 2: «offer retry, map and the next level if applicable»): the
+     * level that the first victory of [levelId] opens. `null` for the
+     * last level of the order — L24 has no successor, so the victory
+     * panel shows the campaign close instead (AC-2: «L24 does not point
+     * to L25») — and for unknown IDs, which are never playable (T15
+     * point 3).
+     */
+    fun nextLevelId(levelId: String): String? = synchronized(lock) {
+        val index = orderedLevels.indexOf(levelId)
+        if (index in 0 until orderedLevels.lastIndex) orderedLevels[index + 1] else null
+    }
+
+    /**
      * Records a victory of [levelId] with [score] points (docs/RULES.md
      * step 4: victory is immediate). The first victory completes the
      * level and unlocks its successor; a replay keeps the completion and

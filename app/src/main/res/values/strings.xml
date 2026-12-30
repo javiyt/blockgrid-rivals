@@ -80,4 +80,20 @@
     <string name="best_score">Best score: %1$d</string>
     <string name="level_play">Play</string>
     <string name="level_detail_close">Close</string>
+
+    <!-- Campaign session (T16): the HUD with the pending goals and the
+         remaining batches, the gem mark of the level cells and the end
+         panels (victory with retry, map and next level when the model
+         reports a successor; defeat with retry and map; the campaign
+         close of the last level). -->
+    <string name="campaign_hud_lines">Lines pending: %1$d</string>
+    <string name="campaign_hud_gems">Gems pending: %1$d</string>
+    <string name="campaign_hud_batches">Batches left: %1$d</string>
+    <string name="cell_gem">gem</string>
+    <string name="campaign_victory_message">Level won!</string>
+    <string name="campaign_defeat_message">Level failed.</string>
+    <string name="campaign_complete_message">Campaign complete!</string>
+    <string name="retry_level">Retry</string>
+    <string name="back_to_map">Map</string>
+    <string name="next_level">Next level</string>
 </resources>

@@ -112,4 +112,25 @@ class CampaignProgressStoreTest {
         assertFalse(store.isUnlocked("L99"))
         assertTrue("unknown content records nothing", store.progress.value.isEmpty())
     }
+
+    @Test
+    fun `nextLevelId reports the successor and none for the last level`() {
+        // T16 point 2: the victory panel offers «retry, map and the next
+        // level if applicable»; the model decides when there is none.
+        // L24 is the last level of the included campaign (AC-2: «L24
+        // does not point to L25»), so it has no successor, and unknown
+        // IDs are never playable (T15 point 3).
+        val store = CampaignProgressStore(order)
+
+        assertEquals("L02", store.nextLevelId("L01"))
+        assertEquals("L09", store.nextLevelId("L08"))
+        assertEquals("L23", store.nextLevelId("L22"))
+        assertEquals("L24", store.nextLevelId("L23"))
+        // AC-2: L24 has no successor — the panel shows the campaign
+        // close instead of the next-level button.
+        assertEquals(null, store.nextLevelId("L24"))
+        assertEquals(null, store.nextLevelId("L25"))
+        assertEquals(null, store.nextLevelId("L99"))
+        assertEquals(null, store.nextLevelId(""))
+    }
 }
