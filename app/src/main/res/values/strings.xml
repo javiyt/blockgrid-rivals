@@ -99,12 +99,13 @@
 
     <!-- Daily challenge (T19): the start date the session respects
          even across midnight, the mirror indicator of the board and the
-         end panels (the challenge records nothing and unlocks
-         nothing; the calendar stamp is T20, out of scope). -->
+         end panels (the challenge records no campaign victory nor
+         unlocks anything; the daily stamp of the victory is T20). -->
     <string name="daily_date_label">Challenge: %1$s</string>
     <string name="daily_mirror_indicator">Mirrored board</string>
     <string name="daily_victory_message">Daily challenge won!</string>
     <string name="daily_defeat_message">Daily challenge failed.</string>
+    <string name="daily_stamp_label">Daily stamp saved: %1$s</string>
 
     <!-- Resume and save protection (T18): «Continue» and «New game»
          appear on Home while a session of the mode is saved and
@@ -129,4 +130,27 @@
     <string name="record_label">Record: %1$d</string>
     <string name="save_failed">The game could not be saved.</string>
     <string name="save_retry">Retry</string>
+
+    <!-- Rewards (T20): the stamp calendar and the mosaic gallery.
+         The calendar is a rolling window of days with one stamp per
+         date (docs/RULES.md: «One stamp per date, with no penalty for
+         missing a day»); the gallery derives the tiles of each chapter
+         mosaic from the unlocks (T20 AC-2), so repeating a level
+         reveals no more pieces. The state words are published as
+         content descriptions so the instrumented tests never depend
+         on colors. -->
+    <string name="home_rewards">Rewards</string>
+    <string name="rewards_title">Rewards</string>
+    <string name="rewards_calendar_title">Calendar</string>
+    <string name="rewards_gallery_title">Mosaics</string>
+    <string name="rewards_no_stamps">No stamps yet. Win the daily challenge to earn one.</string>
+    <string name="stamp_cell_description">Calendar day %1$s: %2$s</string>
+    <string name="stamp_word_stamped">stamped</string>
+    <string name="stamp_word_empty">no stamp</string>
+    <string name="stamp_mark">★</string>
+    <string name="mosaic_progress">Tiles: %1$d/%2$d</string>
+    <string name="mosaic_complete">Mosaic complete!</string>
+    <string name="mosaic_tile_description">Tile %1$d of chapter %2$d: %3$s</string>
+    <string name="mosaic_tile_revealed">revealed</string>
+    <string name="mosaic_tile_locked">locked</string>
 </resources>

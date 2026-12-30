@@ -67,7 +67,11 @@ data class ValidatedSave(
  *   move; a lost session has none left);
  * - gems are occupied cells (docs/RULES.md: «A gem is an occupied block»);
  * - the daily slot carries an ISO-8601 challenge date and the mirror
- *   indicator (docs/tasks/T19.md).
+ *   indicator (docs/tasks/T19.md);
+ * - the daily stamp calendar is bounded by [SaveSchema.MAX_STAMPS] and
+ *   holds strictly ascending, unique epoch days inside the calendar
+ *   range (docs/tasks/T20.md; docs/RULES.md: «One stamp per date, with
+ *   no penalty for missing a day»).
  */
 object SaveValidator {
 
@@ -149,6 +153,34 @@ object SaveValidator {
             if (entry.bestScore < 0) {
                 return corrupted("best score of ${entry.levelId} is negative")
             }
+        }
+
+        // Daily stamp calendar (schema v4, docs/tasks/T20.md): one stamp
+        // per calendar date, strictly ascending and unique, inside the
+        // calendar range and bounded by the retention policy. Anything
+        // else is damaged data, never guessed at (the parser already
+        // rejected malformed shapes; the semantics live here).
+        if (document.stamps.size > SaveSchema.MAX_STAMPS) {
+            return corrupted(
+                "the document carries ${document.stamps.size} stamps, " +
+                    "above the policy of ${SaveSchema.MAX_STAMPS}",
+            )
+        }
+        var previousStamp: Long? = null
+        document.stamps.forEach { stamp ->
+            runCatching { LocalDate.ofEpochDay(stamp) }.getOrElse {
+                return corrupted("stamp $stamp is not a valid epoch day")
+            }
+            val previous = previousStamp
+            if (previous != null) {
+                if (stamp == previous) {
+                    return corrupted("duplicate stamp $stamp")
+                }
+                if (stamp < previous) {
+                    return corrupted("stamp $stamp is out of order (after $previous)")
+                }
+            }
+            previousStamp = stamp
         }
 
         // Preferences: only known keys, boolean sound value.

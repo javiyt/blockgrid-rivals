@@ -168,6 +168,16 @@ fun GameRoot(
         gameState.campaign?.let { campaign -> store.nextLevelId(campaign.levelId) }
     }
 
+    // The daily stamp indicator (T20): the model records the stamp of
+    // the event date in the same transaction as the victory, so the
+    // panel reads the store and never decides what is stamped. The
+    // store is observed, so the indicator appears with the panel.
+    val dailyStamps = viewModel.stampStore?.stamps?.collectAsState()?.value ?: emptyList()
+    val challengeEpochDay = gameState.challengeDate?.toEpochDay()
+    val dailyStamped = gameState.mode == GameMode.DAILY &&
+        challengeEpochDay != null &&
+        challengeEpochDay in dailyStamps
+
     GameScreen(
         gameState = gameState,
         selectedSlot = selectedSlot,
@@ -260,6 +270,7 @@ fun GameRoot(
         record = record,
         saveFailed = saveState is SaveState.Failed,
         onRetrySave = { viewModel.retrySave() },
+        dailyStamped = dailyStamped,
         modifier = modifier,
     )
 }
@@ -309,6 +320,12 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * the mirror indicator, and the end panels offer the retry of the same
  * day. The goals counter is the campaign HUD: the daily session carries
  * the finite batches and the goals of the level of the day.
+ *
+ * T20 (docs/tasks/T20.md) adds the daily stamp indicator: the daily
+ * victory panel shows the stamp of the event date when the store
+ * reports it — the model records the stamp before the panel appears,
+ * in the same save transaction as the victory, so the panel never
+ * decides what is stamped (AC-1/AC-3).
  */
 @Composable
 fun GameScreen(
@@ -329,6 +346,8 @@ fun GameScreen(
     record: Long = 0L,
     saveFailed: Boolean = false,
     onRetrySave: () -> Unit = {},
+    /** The daily victory stamped the calendar date of the event (T20). */
+    dailyStamped: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
@@ -542,16 +561,31 @@ fun GameScreen(
             }
         }
         if (gameState.phase == GamePhase.WON && gameState.mode == GameMode.DAILY) {
-            // The daily victory (T19): the challenge records nothing and
-            // unlocks nothing (docs/RULES.md: «The challenge does not
-            // unlock levels»); the retry restores the same day with its
-            // start date. The calendar stamp is T20, out of scope here.
+            // The daily victory (T19 + T20): the challenge records no
+            // campaign victory nor unlocks anything (docs/RULES.md:
+            // «The challenge does not unlock levels»), but it stamps
+            // the calendar date of the event — one stamp per date, no
+            // penalty for missing a day (docs/RULES.md, T20 AC-1). The
+            // stamp is recorded by the ViewModel before the panel
+            // appears, so the panel reads the store and never decides
+            // what is stamped. The retry restores the same day with
+            // its start date.
             Spacer(Modifier.height(SECTION_GAP_DP.dp))
             Text(
                 text = stringResource(R.string.daily_victory_message),
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("daily_won"),
             )
+            if (dailyStamped) {
+                Text(
+                    text = stringResource(
+                        R.string.daily_stamp_label,
+                        gameState.challengeDate?.toString() ?: "",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("daily_stamp"),
+                )
+            }
             Text(
                 text = stringResource(R.string.final_score, gameState.points),
                 style = MaterialTheme.typography.bodyLarge,

@@ -146,6 +146,16 @@ sealed interface SaveIssue {
  * never records a campaign victory nor grows the Free record (the
  * challenge «does not unlock levels», docs/RULES.md).
  *
+ * T20 (docs/tasks/T20.md) adds the daily stamp calendar: a daily
+ * victory stamps the event date in the [stampStore] — one stamp per
+ * date, no penalty for missing a day (docs/RULES.md) — and the stamps
+ * ride the same save transaction as the victory (AC-3). A loaded
+ * document restores them by union, so reopening is idempotent, and a
+ * daily win never touches the campaign unlocks nor the Free record
+ * (AC-4). The stamps are derived data of the wins, never a second
+ * source of truth: the mosaic gallery derives its tiles from the
+ * unlocks through [MosaicResolver].
+ *
  * T18 (docs/tasks/T18.md) adds the save orchestration:
  *
  * - a load at construction, guarded by a generation counter so a late
@@ -164,6 +174,14 @@ class GameViewModel(
     private val seedSource: SeedSource,
     /** Adventure progress (T15, point 3); `null` leaves the campaign unguarded. */
     val progressStore: CampaignProgressStore? = null,
+    /**
+     * Daily stamp calendar (docs/tasks/T20.md); `null` disables the
+     * stamps without changing any behaviour, so the existing call
+     * sites keep compiling. When present, a daily victory records the
+     * event date in the store and every save document carries the
+     * calendar (AC-3: same transaction as the victory).
+     */
+    val stampStore: StampStore? = null,
     /**
      * Versioned save store (docs/tasks/T17.md). `null` disables saving
      * without changing any behaviour, so the existing call sites keep
@@ -222,6 +240,15 @@ class GameViewModel(
     private val _record = MutableStateFlow(0L)
 
     val record: StateFlow<Long> = _record.asStateFlow()
+
+    /**
+     * The local date of the app's only clock (T19/T20): [startDaily]
+     * picks the challenge of the day and the Rewards calendar anchors
+     * its rolling window on it. Tests inject a fixed or mutable date
+     * instead of the system one; the engine stays pure (the date
+     * enters the session as a value).
+     */
+    fun today(): LocalDate = todayProvider()
 
     /** State of the serialized save writer (docs/tasks/T18.md, AC-3/D7). */
     private val _saveState = MutableStateFlow<SaveState>(SaveState.Idle)
@@ -325,29 +352,44 @@ class GameViewModel(
         }
         if (result is PlayResult.Accepted) {
             _state.value = result.state
-            recordCampaignVictoryIfWon(result.state)
+            recordRewardsIfWon(result.state)
             saveAfterMove(result.state)
         }
         result
     }
 
     /**
-     * Records the victory of a campaign session that just reached the
-     * terminal WON + VICTORY state (docs/RULES.md step 4: victory is
-     * immediate). The store is idempotent (unlock-once, best score by
-     * max), so repeated submissions of an already won session never
-     * double-unlock nor lower the best score (T15, point 3).
+     * Records the rewards of a session that just reached the terminal
+     * WON + VICTORY state (docs/RULES.md step 4: victory is immediate):
+     * a campaign victory unlocks its level in the [progressStore]
+     * (T15, point 3) and a daily victory stamps the calendar in the
+     * [stampStore] (T20 AC-1). Both stores are idempotent, so repeated
+     * submissions of an already won session never double-unlock, lower
+     * a best score nor duplicate a stamp.
      */
-    private fun recordCampaignVictoryIfWon(state: GameState) {
-        // The daily challenge never records a victory nor unlocks a
-        // level (docs/RULES.md: «The challenge does not unlock
-        // levels», T19): only the campaign mode reaches the store.
-        if (state.mode == GameMode.CAMPAIGN &&
-            state.phase == GamePhase.WON &&
-            state.endReason == EndReason.VICTORY
-        ) {
-            val levelId = state.campaign?.levelId ?: return
-            progressStore?.recordVictory(levelId, state.points)
+    private fun recordRewardsIfWon(state: GameState) {
+        when (state.mode) {
+            GameMode.CAMPAIGN -> {
+                if (state.phase == GamePhase.WON && state.endReason == EndReason.VICTORY) {
+                    val levelId = state.campaign?.levelId ?: return
+                    progressStore?.recordVictory(levelId, state.points)
+                }
+            }
+
+            GameMode.DAILY -> {
+                // The daily victory stamps the calendar date of the
+                // event (T20 AC-1): the date is the one the session
+                // started with ([GameState.challengeDate]), never a
+                // clock reading — a clock rewind, a midnight crossing
+                // nor a double win cannot duplicate, move nor lose the
+                // stamp. The challenge never unlocks a level nor grows
+                // the Free record (docs/RULES.md, T19 AC-4).
+                if (state.phase == GamePhase.WON && state.endReason == EndReason.VICTORY) {
+                    stampStore?.recordDailyVictory(state.challengeDate ?: todayProvider())
+                }
+            }
+
+            GameMode.FREE -> Unit
         }
     }
 
@@ -444,9 +486,10 @@ class GameViewModel(
      *
      * The daily session is separate from the campaign one: it shares
      * the finite batches and the goals of the level but never records a
-     * victory nor unlocks a level ([recordCampaignVictoryIfWon] only
-     * records [GameMode.CAMPAIGN]). Returns false and leaves the state
-     * untouched when the catalog cannot serve the level of the day.
+     * victory nor unlocks a level ([recordRewardsIfWon] stamps the
+     * calendar date of the event for the daily mode only). Returns
+     * false and leaves the state untouched when the catalog cannot
+     * serve the level of the day.
      */
     fun startDaily(campaign: Campaign, contentVersion: Int): Boolean = synchronized(lock) {
         val date = todayProvider()
@@ -681,7 +724,11 @@ class GameViewModel(
      * current mode replaces its slot, the other slot is preserved (one
      * session per mode, docs/tasks/T18.md D1), and the revision is the
      * next of the counter. The unlocks come from the progress store when
-     * present, otherwise from the previous document.
+     * present, otherwise from the previous document. The stamp calendar
+     * comes from the [stampStore] when present — the authoritative
+     * in-memory model, written in this same transaction as the victory
+     * (T20 AC-3) — otherwise the stamps of the previous document
+     * survive the write.
      */
     private fun buildDocument(state: GameState): SaveDocument {
         val previous = savedDocument
@@ -691,6 +738,7 @@ class GameViewModel(
                 .sortedBy { it.levelId }
                 .map { SavedLevelProgress(it.levelId, it.completed, it.bestScore) }
         } ?: previous?.unlocks ?: emptyList()
+        val stamps = stampStore?.stamps?.value ?: previous?.stamps ?: emptyList()
         return SaveDocument(
             schemaVersion = SaveSchema.SUPPORTED_SCHEMA_VERSION,
             rulesVersion = SaveSchema.RULES_VERSION,
@@ -700,6 +748,7 @@ class GameViewModel(
             dailySession = if (state.mode == GameMode.DAILY) session else previous?.dailySession,
             unlocks = unlocks,
             record = _record.value,
+            stamps = stamps,
             preferences = previous?.preferences ?: emptyMap(),
         )
     }
@@ -726,6 +775,11 @@ class GameViewModel(
                 bestScores = save.document.unlocks.associate { it.levelId to it.bestScore },
             )
         }
+        // The stamps restore by union (T20 AC-3): reopening is
+        // idempotent — the stamps already held survive and the document
+        // can only add dates. The validator already checked the shape
+        // (ascending, unique, in range, within the policy).
+        stampStore?.restore(save.document.stamps)
     }
 
     /**
@@ -772,13 +826,14 @@ class GameViewModel(
     /**
      * Constructor-injection factory (docs/ARCHITECTURE.md): [MainActivity]
      * does not build loose dependencies; the same factory re-resolves the
-     * same instance from the store on recreation. The progress store is
-     * optional with a default, so the existing call sites keep compiling
-     * (T15).
+     * same instance from the store on recreation. The progress and stamp
+     * stores are optional with a default, so the existing call sites keep
+     * compiling (T15, T20).
      */
     class Factory(
         private val seedSource: SeedSource,
         private val progressStore: CampaignProgressStore? = null,
+        private val stampStore: StampStore? = null,
         private val saveStore: GameSaveStore? = null,
     ) : ViewModelProvider.Factory {
 
@@ -788,7 +843,7 @@ class GameViewModel(
             }
 
             @Suppress("UNCHECKED_CAST")
-            return GameViewModel(seedSource, progressStore, saveStore = saveStore) as T
+            return GameViewModel(seedSource, progressStore, stampStore, saveStore = saveStore) as T
         }
     }
 }

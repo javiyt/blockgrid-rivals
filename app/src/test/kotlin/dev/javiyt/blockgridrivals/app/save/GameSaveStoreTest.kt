@@ -39,6 +39,9 @@ import org.junit.rules.TemporaryFolder
  * - AC-2: a truncated file loads as [LoadResult.Corrupted] and the caller
  *   can start clean; a future schema version loads as
  *   [LoadResult.FutureVersion] and blocks overwrites, byte-identical.
+ * - T20 (AC-3): the daily stamp calendar rides the same document as the
+ *   sessions, survives the round trip and a double open is idempotent;
+ *   damaged stamps never reach the disk.
  * - AC-4/AC-5: absence, an unusable path and the save/load symmetry are
  *   distinct results; `save` never writes what `load` would reject.
  *
@@ -176,18 +179,18 @@ class GameSaveStoreTest {
 
     @Test
     fun `a future version is preserved and blocks overwrites`() {
-        // Simulate a newer build: write the v4 fixture (the current
-        // slot shape with a newer version; T19 bumped the format to v3,
-        // so the future fixture is v4) into the store file through the
+        // Simulate a newer build: write the v5 fixture (the current
+        // slot shape with a newer version; T20 bumped the format to v4,
+        // so the future fixture is v5) into the store file through the
         // same DataStore instance (one instance per file).
         val file = File(temporaryFolder.root, DataStoreGameSaveStore.FILE_NAME)
         val dataStore = PreferenceDataStoreFactory.create(produceFile = { file })
         val store = DataStoreGameSaveStore(dataStore, file)
-        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v4_future.txt") } }
+        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v5_future.txt") } }
         val bytesBefore = file.readBytes()
 
         val result = runBlocking { store.load() }
-        assertEquals(LoadResult.FutureVersion(4), result)
+        assertEquals(LoadResult.FutureVersion(5), result)
 
         // AC-2: an older build must not clobber the newer file.
         val outcome = runBlocking { store.save(SaveDocument.fromEngine(newGame(0L))) }
@@ -223,6 +226,52 @@ class GameSaveStoreTest {
             temporaryFolder.root.listFiles()?.isEmpty() == true,
         )
         assertEquals(LoadResult.Absent, runBlocking { store.load() })
+    }
+
+    @Test
+    fun `stamps survive the round trip and a double reopen is idempotent`() {
+        // T20 AC-3: the stamp calendar rides the same document as the
+        // sessions, so a close right after the win loses nothing, and
+        // reopening the same file twice yields the same stamps — the
+        // union of a set with itself is itself.
+        val store = newStore()
+        val document = SaveDocument.fromEngine(freeStateAtTurn3())
+            .copy(revision = 3L, stamps = listOf(0L, 5L, 20256L))
+        assertEquals(SaveOutcome.Saved, runBlocking { store.save(document) })
+
+        val first = runBlocking { store.load() }
+        assertTrue("expected Success but got $first", first is LoadResult.Success)
+        val firstSave = (first as LoadResult.Success).save
+        assertEquals(listOf(0L, 5L, 20256L), firstSave.document.stamps)
+
+        // A second open of the same file: the same document, no drift.
+        val second = runBlocking { store.load() }
+        assertTrue("expected Success but got $second", second is LoadResult.Success)
+        val secondSave = (second as LoadResult.Success).save
+        assertEquals(firstSave.document, secondSave.document)
+
+        // The union of the two loads is the same stamps: re-saving the
+        // merged view is accepted and stable.
+        val union = (firstSave.document.stamps + secondSave.document.stamps).distinct().sorted()
+        val merged = firstSave.document.copy(
+            revision = firstSave.document.revision + 1L,
+            stamps = union,
+        )
+        assertEquals(SaveOutcome.Saved, runBlocking { store.save(merged) })
+        val third = runBlocking { store.load() }
+        assertTrue("expected Success but got $third", third is LoadResult.Success)
+        assertEquals(union, (third as LoadResult.Success).save.document.stamps)
+
+        // Damaged stamps never reach the disk: the store validates
+        // before writing, and the good document survives the rejection.
+        val damaged = merged.copy(stamps = listOf(5L, 0L))
+        assertTrue(
+            "descending stamps must be Rejected",
+            runBlocking { store.save(damaged) } is SaveOutcome.Rejected,
+        )
+        val fourth = runBlocking { store.load() }
+        assertTrue("expected Success but got $fourth", fourth is LoadResult.Success)
+        assertEquals(union, (fourth as LoadResult.Success).save.document.stamps)
     }
 
     /**

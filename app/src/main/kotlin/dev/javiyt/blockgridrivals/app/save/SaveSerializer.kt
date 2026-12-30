@@ -51,6 +51,12 @@ sealed class ParseResult {
  * version are parsed with the current shape and classified by
  * [SaveValidator] as [LoadResult.FutureVersion], never downgraded.
  *
+ * Schema v4 (docs/tasks/T20.md) adds the shared `stamps` key: comma
+ * separated epoch days of the won daily challenges (sorted ascending,
+ * deduplicated) or `-` when empty. A v3 document migrates on read with
+ * empty stamps; a v2 or v3 document carrying a `stamps` key is
+ * malformed, not migratable (the unknown-key policy of T18 AC-3).
+ *
  * Serialization is deterministic: the same document always produces the
  * same bytes, which the round-trip tests rely on.
  */
@@ -65,7 +71,7 @@ object SaveSerializer {
             "# BlockGrid Rivals save — schema v${document.schemaVersion}, " +
                 "rules v${document.rulesVersion}.",
         )
-        appendLine("# Format and keys documented in docs/tasks/T19.md; '#' lines are comments.")
+        appendLine("# Format and keys documented in docs/tasks/T20.md; '#' lines are comments.")
         appendLine("${SaveSchema.KEY_SCHEMA_VERSION}=${document.schemaVersion}")
         appendLine("${SaveSchema.KEY_RULES_VERSION}=${document.rulesVersion}")
         appendLine("${SaveSchema.KEY_REVISION}=${document.revision}")
@@ -91,6 +97,14 @@ object SaveSerializer {
                 },
         )
         appendLine("${SaveSchema.KEY_RECORD}=${document.record}")
+        appendLine(
+            "${SaveSchema.KEY_STAMPS}=" +
+                if (document.stamps.isEmpty()) {
+                    SaveSchema.EMPTY
+                } else {
+                    document.stamps.joinToString(",")
+                },
+        )
 
         document.preferences.toSortedMap().forEach { (key, value) ->
             appendLine("${SaveSchema.PREFIX_PREFERENCE}$key=$value")
@@ -226,9 +240,9 @@ object SaveSerializer {
 
         // The version gate lives in the validator, but the shape dispatch
         // lives here: v1 carries one unsuffixed session, v2 and v3 carry
-        // one slot per mode (v3 adds the daily slot). A newer version is
-        // parsed with the current shape and the validator classifies it
-        // as future (never downgraded).
+        // one slot per mode (v3 adds the daily slot, v4 adds the stamp
+        // calendar). A newer version is parsed with the current shape and
+        // the validator classifies it as future (never downgraded).
         return when {
             schemaVersion < 1 -> ParseResult.Invalid("unsupported schema version: $schemaVersion")
             schemaVersion == 1 -> parseLegacy(values, rulesVersion, unlocks, record, preferences)
@@ -240,10 +254,11 @@ object SaveSerializer {
      * Parses a schema v1 document (one unsuffixed session) and migrates
      * it towards the current schema through the v2 shape: the session
      * becomes the slot matching its mode, the revision starts at zero
-     * and the daily slot is empty (the v1 -> v2 -> v3 chain of T18/T19;
-     * a v1 document carries no daily data, so the v2 -> v3 step adds
-     * nothing). Slot-prefixed keys and the revision key are not part of
-     * v1 and are rejected.
+     * and the daily slot is empty (the v1 -> v2 -> v3 -> v4 chain of
+     * T18/T19/T20; a v1 document carries no daily data, so the v2 -> v3
+     * step adds nothing and the v3 -> v4 step adds empty stamps).
+     * Slot-prefixed keys, the revision key and the stamp key are not
+     * part of v1 and are rejected.
      */
     private fun parseLegacy(
         values: Map<String, String>,
@@ -254,6 +269,9 @@ object SaveSerializer {
     ): ParseResult {
         if (SaveSchema.KEY_REVISION in values) {
             return ParseResult.Invalid("${SaveSchema.KEY_REVISION} is not part of schema v1")
+        }
+        if (SaveSchema.KEY_STAMPS in values) {
+            return ParseResult.Invalid("${SaveSchema.KEY_STAMPS} is not part of schema v1")
         }
         val slotKey = values.keys.firstOrNull { SaveSchema.slotKeyOf(it) != null }
         if (slotKey != null) {
@@ -295,18 +313,21 @@ object SaveSerializer {
                 dailySession = null,
                 unlocks = unlocks,
                 record = record,
+                stamps = emptyList(),
                 preferences = preferences,
             ),
         )
     }
 
     /**
-     * Parses a schema v2 or v3 document: one slot per game mode plus the
-     * revision (v3 adds the daily slot, T19). Flat v1 session keys are
-     * rejected; a missing slot is `null`, and a slot whose keys are
-     * present must be complete. A v2 document migrates on read: the
-     * daily slot starts empty and the revision is preserved; daily keys
-     * are not part of v2 and are rejected.
+     * Parses a schema v2, v3 or v4 document: one slot per game mode plus
+     * the revision (v3 adds the daily slot, v4 the stamp calendar,
+     * T19/T20). Flat v1 session keys are rejected; a missing slot is
+     * `null`, and a slot whose keys are present must be complete. A v2
+     * or v3 document migrates on read: the daily slot and the stamps
+     * start empty and the revision is preserved; daily keys are not
+     * part of v2 and the stamp key is not part of v2 or v3, so both are
+     * rejected there rather than guessed at.
      */
     private fun parseCurrent(
         values: Map<String, String>,
@@ -335,6 +356,22 @@ object SaveSerializer {
             }
         }
 
+        // The stamp calendar is part of schema v4 only (T20): a v2 or v3
+        // document carrying a `stamps` key is malformed, not migratable;
+        // a v4 document must carry it (the shape is required, like
+        // `record` and `unlocks`).
+        if (schemaVersion < 4 && SaveSchema.KEY_STAMPS in values) {
+            return ParseResult.Invalid("${SaveSchema.KEY_STAMPS} is not part of schema v3")
+        }
+        val stamps = if (schemaVersion >= 4) {
+            parseStamps(values[SaveSchema.KEY_STAMPS])
+                ?: return ParseResult.Invalid(
+                    "${SaveSchema.KEY_STAMPS} must be '-' or epoch-day integers separated by ','",
+                )
+        } else {
+            emptyList()
+        }
+
         val free = try {
             parseSlot(values, SaveSchema.SLOT_PREFIX_FREE, "free")
         } catch (invalid: SaveInvalid) {
@@ -357,9 +394,9 @@ object SaveSerializer {
 
         return ParseResult.Success(
             SaveDocument(
-                // A migrated document (v2 -> v3) carries the supported
-                // version; a document at or above it keeps its version so
-                // the validator can classify a future document.
+                // A migrated document (v2 -> v3 -> v4) carries the
+                // supported version; a document at or above it keeps its
+                // version so the validator can classify a future document.
                 schemaVersion = maxOf(schemaVersion, SaveSchema.SUPPORTED_SCHEMA_VERSION),
                 rulesVersion = rulesVersion,
                 revision = revision,
@@ -368,6 +405,7 @@ object SaveSerializer {
                 dailySession = daily,
                 unlocks = unlocks,
                 record = record,
+                stamps = stamps,
                 preferences = preferences,
             ),
         )
@@ -613,6 +651,24 @@ object SaveSerializer {
             entries += SavedLevelProgress(levelId = parts[0], completed = completed, bestScore = bestScore)
         }
         return entries
+    }
+
+    /**
+     * Parses the daily stamp calendar (T20, schema v4); `null` when the
+     * shape is wrong (a non-integer token, an empty token or a missing
+     * key). The semantics — strictly ascending order, no duplicates and
+     * the calendar range — belong to [SaveValidator], never to the
+     * parser (docs/tasks/T17.md sheet).
+     */
+    private fun parseStamps(text: String?): List<Long>? {
+        if (text == null) return null
+        if (text == SaveSchema.EMPTY) return emptyList()
+        val stamps = ArrayList<Long>()
+        for (token in text.split(',')) {
+            val value = token.toLongOrNull() ?: return null
+            stamps += value
+        }
+        return stamps
     }
 
     /** Parses `row,column` cell pairs; `null` when the shape or bounds are wrong. */

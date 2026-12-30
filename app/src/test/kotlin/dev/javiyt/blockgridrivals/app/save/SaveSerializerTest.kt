@@ -89,11 +89,13 @@ class SaveSerializerTest {
         // fails here until the format and the sheet are updated. The
         // v2 shape (T18) replaces `session` with the two mode slots and
         // adds the write revision; the v3 shape (T19) adds the daily
-        // slot with its challenge date and mirror indicator.
+        // slot with its challenge date and mirror indicator; the v4
+        // shape (T20) adds the shared stamp calendar.
         val allowed = mapOf(
             SaveDocument::class.java to setOf(
                 "schemaVersion", "rulesVersion", "revision",
-                "freeSession", "campaignSession", "dailySession", "unlocks", "record", "preferences",
+                "freeSession", "campaignSession", "dailySession", "unlocks", "record",
+                "stamps", "preferences",
             ),
             SavedSession::class.java to setOf(
                 "mode", "phase", "endReason", "board", "seed", "dealState",
@@ -130,8 +132,16 @@ class SaveSerializerTest {
             "empty document" to "",
             "garbage" to "this is not a save file",
             "truncated" to valid.substring(0, valid.length / 2),
-            "missing schema version" to valid.replace("schema_version=3\n", ""),
-            "non-integer schema version" to valid.replace("schema_version=3", "schema_version=one"),
+            // The version gate is relative to the supported schema: the
+            // fixture-free documents below carry whatever version the
+            // current writer emits (T20 bumped it to v4), so the edits
+            // are computed from SaveSchema, never hardcoded.
+            "missing schema version" to
+                valid.replace("schema_version=${SaveSchema.SUPPORTED_SCHEMA_VERSION}\n", ""),
+            "non-integer schema version" to valid.replace(
+                "schema_version=${SaveSchema.SUPPORTED_SCHEMA_VERSION}",
+                "schema_version=one",
+            ),
             "unknown key" to "$valid\nbogus_key=1",
             "duplicate key" to "$valid\nrecord=99",
             "unknown preference" to "$valid\npref.mood=happy",

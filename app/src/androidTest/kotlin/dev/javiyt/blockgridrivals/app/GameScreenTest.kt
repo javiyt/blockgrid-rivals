@@ -390,8 +390,21 @@ class GameScreenTest {
         composeTestRule.onNodeWithTag("rejection_message").assertIsDisplayed()
         assertAnchorMarked(0, 0)
 
-        // The app goes to the background: ON_STOP.
+        // The app goes to the background: ON_STOP. The Compose hierarchy
+        // is not observable while the Activity is stopped, so the stable
+        // state is read straight from the ViewModel and the view
+        // assertions run once it is back in the foreground.
         composeTestRule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+
+        // The stable state is untouched: the score and the turn survived
+        // and the save does not depend on ON_STOP.
+        assertEquals(2L, viewModel.state.value.points)
+        assertEquals(1L, viewModel.state.value.turn)
+
+        // Coming back to the foreground. ON_STOP cleared the transient
+        // interaction and ON_START/ON_RESUME do not restore it, so the
+        // clean view state is what we observe now.
+        composeTestRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
 
         // The transient interaction is cleared: no selection, no
         // marked anchor, no rejection.
@@ -403,16 +416,9 @@ class GameScreenTest {
         )
         composeTestRule.onAllNodesWithTag("rejection_message").assertCountEquals(0)
 
-        // The stable state is untouched: the placement survived and the
-        // save does not depend on ON_STOP.
-        assertEquals(2L, viewModel.state.value.points)
-        assertEquals(1L, viewModel.state.value.turn)
+        // The placement survived and the view is clean after coming back.
         assertCellOccupied(0, 0)
-
-        // Coming back to the foreground keeps the clean view state.
-        composeTestRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         composeTestRule.onNodeWithText("Points: 2").assertIsDisplayed()
-        assertNotSlotSelected(1)
     }
 
     @Test
