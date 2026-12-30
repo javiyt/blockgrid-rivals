@@ -1,8 +1,10 @@
 package dev.javiyt.blockgridrivals.app
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -17,16 +19,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,15 +42,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -92,6 +103,24 @@ internal data class BoardPreview(
     val candidateCells: Set<Cell>,
 )
 
+/**
+ * The outcome of the last confirmed action (docs/tasks/T23.md,
+ * AC-3): the single live summary for screen readers. It changes only
+ * on an accepted or a rejected placement — never on a cursor move, a
+ * selection or a preview — and it is transient view state, never
+ * stored in the stable state nor persisted.
+ *
+ * Public because [GameScreen] is a public entry point and carries it
+ * as a parameter type (the engine types it exposes are public too).
+ */
+data class LastAction(
+    val accepted: Boolean,
+    val points: Long,
+    val turn: Long,
+    val streak: Int,
+    val rejection: PlayRejection?,
+)
+
 /** Side (dp) of one tray slot. */
 private const val TRAY_SLOT_SIZE_DP = 72
 
@@ -130,6 +159,14 @@ private const val MINI_CELL_SIZE_DP = 12
  * the drag anchor and the rejection are cleared — they are view state,
  * never persisted, and the save never depends on `onStop` (the save
  * transaction runs in [GameViewModel.submit]).
+ *
+ * T23 (docs/tasks/T23.md) adds the cursor of the arrow navigation: the
+ * packed cursor cell and the outcome of the last confirmed action are
+ * transient view state — the cursor activates when a slot is selected
+ * and is cleared on an accepted placement, on a restart and on
+ * `ON_STOP`, never persisted (AC-8). The confirmation reuses the tap
+ * path — the same anchor and the same intent as tapping the cell — so
+ * the cursor and the tap produce the identical game (AC-2).
  */
 @Composable
 fun GameRoot(
@@ -145,6 +182,11 @@ fun GameRoot(
     var selectedAnchorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
     var rejection by remember { mutableStateOf<PlayRejection?>(null) }
     var dragAnchor by remember { mutableStateOf<Anchor?>(null) }
+    // T23: the cursor of the arrow navigation (the packed cell, 0..63
+    // or NO_SELECTION when idle) and the outcome of the last confirmed
+    // action — both transient view state, never persisted.
+    var cursorPacked by rememberSaveable { mutableStateOf(NO_SELECTION) }
+    var lastAction by remember { mutableStateOf<LastAction?>(null) }
 
     val selectedAnchor = selectedAnchorPacked.toAnchorOrNull()
 
@@ -160,6 +202,10 @@ fun GameRoot(
                 selectedAnchorPacked = NO_SELECTION
                 dragAnchor = null
                 rejection = null
+                // T23 (AC-8): the cursor and the live summary are view
+                // state too — going to the background cancels them.
+                cursorPacked = NO_SELECTION
+                lastAction = null
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -190,13 +236,44 @@ fun GameRoot(
         selectedAnchor = selectedAnchor,
         dragAnchor = dragAnchor,
         rejection = rejection,
+        // T23: the cursor and the live summary of the confirmed
+        // actions (AC-2/AC-3).
+        cursor = cursorPacked.toCursorOrNull(),
+        onCursorMove = { deltaRow, deltaColumn ->
+            // The arrows move the cursor within the board (0..7 on
+            // both axes); the box clamp happens on the anchor
+            // (BoardGeometry.anchorForCursor), not on the cursor.
+            // Moving the cursor is a new selection context, so the
+            // transient rejection and the marked anchor are cleared
+            // (T09, point 1).
+            val current = cursorPacked.toCursorOrNull()
+            val row = ((current?.row ?: 0) + deltaRow).coerceIn(0, Board.SIZE - 1)
+            val column = ((current?.column ?: 0) + deltaColumn).coerceIn(0, Board.SIZE - 1)
+            cursorPacked = row * Board.SIZE + column
+            rejection = null
+            selectedAnchorPacked = NO_SELECTION
+        },
+        onCursorCancel = {
+            // Escape cancels the interaction: the same cancellation as
+            // tapping the selected slot again (T09, point 1).
+            selectedSlot = NO_SELECTION
+            selectedAnchorPacked = NO_SELECTION
+            rejection = null
+            cursorPacked = NO_SELECTION
+        },
+        lastAction = lastAction,
         onSlotTap = { slot ->
             // A new selection context (selecting another slot or
             // cancelling) clears the transient rejection and the marked
             // anchor (T09, point 1).
             rejection = null
             selectedAnchorPacked = NO_SELECTION
-            selectedSlot = if (selectedSlot == slot) NO_SELECTION else slot
+            val selecting = selectedSlot != slot
+            selectedSlot = if (selecting) slot else NO_SELECTION
+            // T23 (AC-5): selecting a slot activates the cursor at the
+            // origin cell (0, 0); tapping the selected slot again
+            // cancels the selection and deactivates the cursor.
+            cursorPacked = if (selecting) 0 else NO_SELECTION
         },
         onCellTap = { row, column ->
             // The board is blocked at game over (T09, point 2): a
@@ -216,10 +293,31 @@ fun GameRoot(
                     selectedSlot = NO_SELECTION
                     selectedAnchorPacked = NO_SELECTION
                     rejection = null
+                    // T23: the accepted placement clears the cursor and
+                    // updates the single live summary (AC-3).
+                    cursorPacked = NO_SELECTION
+                    val placed = result.state
+                    lastAction = LastAction(
+                        accepted = true,
+                        points = placed.points,
+                        turn = placed.turn,
+                        streak = placed.streak,
+                        rejection = null,
+                    )
                 } else if (result is PlayResult.Rejected) {
                     // An invalid position keeps the selection and
                     // explains the reason (T09, point 1).
                     rejection = result.reason
+                    // T23: a rejected placement also updates the live
+                    // summary — one announcement per confirmed action,
+                    // the reason included (AC-1: errors are understood).
+                    lastAction = LastAction(
+                        accepted = false,
+                        points = gameState.points,
+                        turn = gameState.turn,
+                        streak = gameState.streak,
+                        rejection = result.reason,
+                    )
                 }
             }
         },
@@ -245,10 +343,28 @@ fun GameRoot(
                     selectedSlot = NO_SELECTION
                     selectedAnchorPacked = NO_SELECTION
                     rejection = null
+                    // T23: the accepted placement clears the cursor and
+                    // updates the single live summary (AC-3).
+                    cursorPacked = NO_SELECTION
+                    val placed = result.state
+                    lastAction = LastAction(
+                        accepted = true,
+                        points = placed.points,
+                        turn = placed.turn,
+                        streak = placed.streak,
+                        rejection = null,
+                    )
                 } else if (result is PlayResult.Rejected) {
                     // The engine guard discarded a stale attempt: the
                     // state is untouched and the reason is explained.
                     rejection = result.reason
+                    lastAction = LastAction(
+                        accepted = false,
+                        points = gameState.points,
+                        turn = gameState.turn,
+                        streak = gameState.streak,
+                        rejection = result.reason,
+                    )
                 }
             }
         },
@@ -268,6 +384,9 @@ fun GameRoot(
             selectedAnchorPacked = NO_SELECTION
             rejection = null
             dragAnchor = null
+            // T23: the cursor and the live summary are view state too.
+            cursorPacked = NO_SELECTION
+            lastAction = null
             viewModel.restart()
         },
         nextLevelId = nextLevelId,
@@ -284,6 +403,14 @@ fun GameRoot(
 internal fun Int.toAnchorOrNull(): Anchor? =
     if (this in 0 until Board.SIZE * Board.SIZE) {
         Anchor(this / Board.SIZE, this % Board.SIZE)
+    } else {
+        null
+    }
+
+/** The packed cursor cell of T23, or `null` when the cursor is idle. */
+internal fun Int.toCursorOrNull(): Cell? =
+    if (this in 0 until Board.SIZE * Board.SIZE) {
+        Cell(this / Board.SIZE, this % Board.SIZE)
     } else {
         null
     }
@@ -341,6 +468,16 @@ internal fun Int.toAnchorOrNull(): Anchor? =
  * board (point 3; docs/RULES.md «In landscape place the controls to the
  * side»). The test tags and the semantics are identical in both
  * layouts, so the instrumented tests never depend on the orientation.
+ *
+ * T23 (docs/tasks/T23.md) adds the accessible controls without
+ * dragging: [cursor] and its callbacks drive the arrow navigation (the
+ * preview follows the cursor through [BoardGeometry.anchorForCursor]
+ * and the confirmation reuses the tap path — AC-2), [lastAction] feeds
+ * the single live summary of the confirmed actions (AC-3), the tray
+ * slots describe their pieces in words (AC-4) and the primary button
+ * of the end panels takes the focus when the game ends (AC-6). Every
+ * new parameter has a default, so the direct callers (tests, previews
+ * and the tutorial) stay unchanged.
  */
 @Composable
 fun GameScreen(
@@ -363,6 +500,19 @@ fun GameScreen(
     onRetrySave: () -> Unit = {},
     /** The daily victory stamped the calendar date of the event (T20). */
     dailyStamped: Boolean = false,
+    /**
+     * The cursor cell of the arrow navigation (T23): while a piece is
+     * selected and the game is playing, the cursor drives the preview
+     * and its confirmation reuses the tap path. `null` when the cursor
+     * is inactive.
+     */
+    cursor: Cell? = null,
+    /** Moves the cursor by `(deltaRow, deltaColumn)` cells (T23). */
+    onCursorMove: (Int, Int) -> Unit = { _, _ -> },
+    /** Cancels the cursor interaction (T23: Escape). */
+    onCursorCancel: () -> Unit = {},
+    /** The outcome of the last confirmed action (T23, AC-3). */
+    lastAction: LastAction? = null,
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
@@ -380,9 +530,52 @@ fun GameScreen(
             null
         }
 
+    // The cursor anchor (T23): while a piece is selected and the game
+    // is playing, the cursor cell is the desired top-left of the box,
+    // clamped by BoardGeometry.anchorForCursor (AC-3: the four edges
+    // stay reachable). The drag in progress wins over everything (T10)
+    // and the marked anchor wins over the cursor (a rejection keeps its
+    // anchor marked, T09 point 1).
+    val cursorAnchor =
+        if (selectedShape != null && cursor != null && gameState.phase == GamePhase.PLAYING) {
+            BoardGeometry.anchorForCursor(cursor, selectedShape.width, selectedShape.height)
+        } else {
+            null
+        }
+
     // The anchor that drives the preview and the marker: a drag in
-    // progress wins over the marked anchor (T10).
-    val previewAnchor = dragAnchor ?: selectedAnchor
+    // progress wins over the marked anchor (T10), which wins over the
+    // cursor (T23).
+    val previewAnchor = dragAnchor ?: selectedAnchor ?: cursorAnchor
+
+    // T23 (AC-6): the primary action of the end panel receives the
+    // focus when the game ends — a keyboard, d-pad or switch user
+    // lands on the action that continues the game. The requester is
+    // attached to «Another game» (Free) and to «Retry» (campaign and
+    // daily panels); only one panel is composed at a time, so a single
+    // requester serves them all.
+    val endPanelFocus = remember { FocusRequester() }
+    LaunchedEffect(gameState.phase) {
+        if (gameState.phase != GamePhase.PLAYING) {
+            endPanelFocus.requestFocus()
+        }
+    }
+
+    // The cursor confirmation (T23): the same anchor computation as
+    // the Enter key on the board, through the same tap path — the
+    // identical intent as tapping the cell (AC-2).
+    val onCursorConfirm: () -> Unit = {
+        val shape = selectedShape
+        val cursorCell = cursor
+        if (shape != null && cursorCell != null && gameState.phase == GamePhase.PLAYING) {
+            val anchor = BoardGeometry.anchorForCursor(cursorCell, shape.width, shape.height)
+            onCellTap(anchor.row, anchor.column)
+        }
+    }
+
+    // The cursor controls appear only while navigating a piece during
+    // play (T23): the same guard as the drag.
+    val cursorControlsActive = selectedShape != null && gameState.phase == GamePhase.PLAYING
 
     // Preview of the selected piece at the preview anchor: the
     // silhouette and the validity come from inspect; the candidate
@@ -439,6 +632,9 @@ fun GameScreen(
                             onDragAnchorChange = onDragAnchorChange,
                             onDragRelease = onDragRelease,
                             onDragAbort = onDragAbort,
+                            cursor = cursor,
+                            onCursorMove = onCursorMove,
+                            onCursorCancel = onCursorCancel,
                             availableWidthDp = maxWidth.value,
                             availableHeightDp = maxHeight.value,
                         )
@@ -460,6 +656,11 @@ fun GameScreen(
                         selectedSlot = selectedSlot,
                         rejection = rejection,
                         saveFailed = saveFailed,
+                        cursor = if (cursorControlsActive) cursor else null,
+                        onCursorMove = onCursorMove,
+                        onCursorConfirm = onCursorConfirm,
+                        lastAction = lastAction,
+                        endPanelFocus = endPanelFocus,
                         onSlotTap = onSlotTap,
                         onRestart = onRestart,
                         nextLevelId = nextLevelId,
@@ -491,6 +692,9 @@ fun GameScreen(
                         onDragAnchorChange = onDragAnchorChange,
                         onDragRelease = onDragRelease,
                         onDragAbort = onDragAbort,
+                        cursor = cursor,
+                        onCursorMove = onCursorMove,
+                        onCursorCancel = onCursorCancel,
                         availableWidthDp = maxWidth.value,
                         availableHeightDp = maxHeight.value,
                     )
@@ -500,6 +704,11 @@ fun GameScreen(
                     selectedSlot = selectedSlot,
                     rejection = rejection,
                     saveFailed = saveFailed,
+                    cursor = if (cursorControlsActive) cursor else null,
+                    onCursorMove = onCursorMove,
+                    onCursorConfirm = onCursorConfirm,
+                    lastAction = lastAction,
+                    endPanelFocus = endPanelFocus,
                     onSlotTap = onSlotTap,
                     onRestart = onRestart,
                     nextLevelId = nextLevelId,
@@ -570,6 +779,12 @@ private fun GameControlsSection(
     selectedSlot: Int,
     rejection: PlayRejection?,
     saveFailed: Boolean,
+    cursor: Cell?,
+    onCursorMove: (Int, Int) -> Unit,
+    onCursorConfirm: () -> Unit,
+    lastAction: LastAction?,
+    /** The focus target of the end panel primary button (T23, AC-6). */
+    endPanelFocus: FocusRequester,
     onSlotTap: (Int) -> Unit,
     onRestart: () -> Unit,
     nextLevelId: String?,
@@ -588,6 +803,48 @@ private fun GameControlsSection(
             onSlotTap = onSlotTap,
             modifier = Modifier.fillMaxWidth().testTag("tray"),
         )
+        // The single live summary of T23 (AC-3): one announcement per
+        // confirmed action — an accepted placement (points, turn and
+        // streak) or the reason of a rejection — and nothing else: the
+        // cursor moves, the selection and the previews never touch this
+        // node, so no screen reader announces them continuously.
+        lastAction?.let { action ->
+            val summary = if (action.accepted) {
+                stringResource(
+                    R.string.action_summary_placed,
+                    action.points,
+                    action.turn,
+                    action.streak,
+                )
+            } else {
+                action.rejection?.let { stringResource(it.messageRes()) }.orEmpty()
+            }
+            if (summary.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .testTag("action_summary")
+                        .size(1.dp)
+                        .semantics {
+                            contentDescription = summary
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                )
+            }
+        }
+        // The cursor controls (T23, AC-5): the touch alternative to
+        // the arrow keys and the d-pad — four arrows and the
+        // confirmation, each one a 48 dp target — with the cursor
+        // position for screen readers. They appear only while a piece
+        // is being navigated; the 64 cells are never enlarged.
+        if (cursor != null) {
+            Spacer(Modifier.height(SECTION_GAP_DP.dp))
+            CursorControls(
+                cursor = cursor,
+                onMove = onCursorMove,
+                onConfirm = onCursorConfirm,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (rejection != null) {
             // The reason of the last refused tap (T09, point 1); the
             // selection stays so the user can pick another anchor.
@@ -635,7 +892,7 @@ private fun GameControlsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onRestart,
-                        modifier = Modifier.testTag("retry_level"),
+                        modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
                     ) {
                         Text(text = stringResource(R.string.retry_level))
                     }
@@ -659,7 +916,7 @@ private fun GameControlsSection(
                 FinalScore(gameState)
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("retry_level"),
+                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
                 ) {
                     Text(text = stringResource(R.string.retry_level))
                 }
@@ -680,7 +937,7 @@ private fun GameControlsSection(
                 )
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("another_game"),
+                    modifier = Modifier.testTag("another_game").focusRequester(endPanelFocus),
                 ) {
                     Text(text = stringResource(R.string.another_game))
                 }
@@ -715,7 +972,7 @@ private fun GameControlsSection(
             FinalScore(gameState)
             Button(
                 onClick = onRestart,
-                modifier = Modifier.testTag("retry_level"),
+                modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
             ) {
                 Text(text = stringResource(R.string.retry_level))
             }
@@ -738,7 +995,7 @@ private fun GameControlsSection(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onRestart,
-                    modifier = Modifier.testTag("retry_level"),
+                    modifier = Modifier.testTag("retry_level").focusRequester(endPanelFocus),
                 ) {
                     Text(text = stringResource(R.string.retry_level))
                 }
@@ -796,7 +1053,16 @@ private fun CampaignHud(campaign: CampaignProgress, modifier: Modifier) {
     val pendingLines = (campaign.goalLines - campaign.lines).coerceAtLeast(0)
     val pendingGems = (campaign.goalGems - campaign.gems).coerceAtLeast(0)
     val batchesLeft = campaign.trays.size - campaign.batchIndex
-    Column(modifier) {
+    // T23 (AC-4): the goals as a single description for screen readers,
+    // on top of the visible lines — the goals are stated in words, not
+    // only as three separate counters.
+    val goalsDescription = stringResource(
+        R.string.campaign_hud_description,
+        pendingLines,
+        pendingGems,
+        batchesLeft,
+    )
+    Column(modifier.semantics { contentDescription = goalsDescription }) {
         Text(
             text = stringResource(R.string.campaign_hud_lines, pendingLines),
             style = MaterialTheme.typography.bodySmall,
@@ -865,6 +1131,13 @@ private fun PointsHeader(gameState: GameState, modifier: Modifier) {
             text = stringResource(R.string.turn_label, gameState.turn),
             style = MaterialTheme.typography.bodyMedium,
         )
+        // T23 (AC-4): the streak line — visible text, so the streak is
+        // reachable by swiping with TalkBack like the rest of the
+        // header and is described in words, not by position alone.
+        Text(
+            text = stringResource(R.string.streak_label, gameState.streak),
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -895,6 +1168,12 @@ internal fun BoardGrid(
     onDragAnchorChange: (Anchor) -> Unit,
     onDragRelease: () -> Unit,
     onDragAbort: () -> Unit,
+    /** The cursor cell of the arrow navigation (T23); `null` when idle. */
+    cursor: Cell? = null,
+    /** Moves the cursor by `(deltaRow, deltaColumn)` cells (T23). */
+    onCursorMove: (Int, Int) -> Unit = { _, _ -> },
+    /** Cancels the cursor interaction (T23: Escape). */
+    onCursorCancel: () -> Unit = {},
     availableWidthDp: Float,
     availableHeightDp: Float,
 ) {
@@ -924,6 +1203,49 @@ internal fun BoardGrid(
         modifier = Modifier
             .testTag("board_grid")
             .semantics { contentDescription = boardDescription }
+            // T23 (AC-5): a single focus target for the whole board —
+            // the 64 cells are not enlarged and do not take the focus
+            // individually; the arrow keys, the d-pad and Enter act on
+            // the cursor through this handler.
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                // The cursor is active only while playing with a piece
+                // selected (the same guard as the drag); every other
+                // key falls through to the focus system. The handler
+                // reads the native event: the arrow keys and the d-pad
+                // arrive as the DPAD keycodes, the confirmation as the
+                // Enter keycodes (the main one and the numpad one).
+                val native = event.nativeKeyEvent
+                if (native.action != AndroidKeyEvent.ACTION_DOWN) {
+                    return@onPreviewKeyEvent false
+                }
+                val activeCursor = cursor?.takeIf { dragEnabled }
+                    ?: return@onPreviewKeyEvent false
+                val shape = selectedShape ?: return@onPreviewKeyEvent false
+                when (native.keyCode) {
+                    AndroidKeyEvent.KEYCODE_DPAD_UP -> { onCursorMove(-1, 0); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { onCursorMove(1, 0); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { onCursorMove(0, -1); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { onCursorMove(0, 1); true }
+                    // Confirm reuses the tap path: the same anchor and
+                    // the same intent as tapping the cell (T23, AC-2).
+                    AndroidKeyEvent.KEYCODE_ENTER,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+                    AndroidKeyEvent.KEYCODE_DPAD_CENTER -> {
+                        val anchor = BoardGeometry.anchorForCursor(
+                            activeCursor, shape.width, shape.height,
+                        )
+                        onCellTap(anchor.row, anchor.column)
+                        true
+                    }
+                    // Cancel (T23): Escape on a keyboard; the system
+                    // Back arrives here only when the platform delivers
+                    // it as a key event — the app keeps its navigation
+                    // Back (T15) otherwise.
+                    AndroidKeyEvent.KEYCODE_ESCAPE -> { onCursorCancel(); true }
+                    else -> false
+                }
+            }
             .then(
                 if (dragEnabled && selectedShape != null) {
                     val shape = selectedShape
@@ -1148,8 +1470,22 @@ internal fun TrayRow(
                     else -> R.string.slot_c
                 },
             )
-            val pieceLabel = piece?.let { ShapeCatalog.byId(it).name }
-                ?: stringResource(R.string.slot_empty)
+            // T23 (AC-4): the piece description carries the catalog
+            // name, the box dimensions and the occupancy pattern, so
+            // the shape is described in words, not by color alone.
+            // The pattern follows the rendered geometry: the Daily
+            // challenge mirrors each piece within its box (T19) and
+            // the description must match what the slot shows — the
+            // mirrored shape keeps the catalog name (DailyChallenge).
+            val pieceLabel = shape?.let { rendered ->
+                stringResource(
+                    R.string.piece_description,
+                    rendered.name,
+                    rendered.width,
+                    rendered.height,
+                    PieceDescription.patternOf(rendered),
+                )
+            } ?: stringResource(R.string.slot_empty)
             // The selection is published as semantics too (T09, point
             // 1), so the instrumented tests do not depend on colors.
             val slotDescription = stringResource(
@@ -1223,6 +1559,129 @@ private fun PiecePreview(shape: Shape) {
                 }
             }
         }
+    }
+}
+
+/**
+ * The cursor controls of T23 (docs/tasks/T23.md, AC-5): four arrows
+ * and the confirmation — the touch alternative to the arrow keys and
+ * the d-pad. Every button is a touch target of at least
+ * [MIN_CONTROL_SIZE_DP] (48 dp, WCAG 2.5.5) over the ink background:
+ * the arrows are outlined (ivory border and glyph, 13.58:1 measured)
+ * and the confirmation is filled amber with ink (10.12:1 both ways).
+ * The 64 cells of the board keep the geometry of T08/T10: no cell is
+ * enlarged. The cluster appears only while a piece is being
+ * navigated; the cursor position below the buttons is plain text —
+ * moving the cursor never announces (AC-3).
+ */
+@Composable
+private fun CursorControls(
+    cursor: Cell,
+    onMove: (Int, Int) -> Unit,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.testTag("cursor_controls"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CursorButton(
+                testTag = "cursor_up",
+                glyphRes = R.string.cursor_glyph_up,
+                descriptionRes = R.string.cursor_move_up,
+                onClick = { onMove(-1, 0) },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CursorButton(
+                testTag = "cursor_left",
+                glyphRes = R.string.cursor_glyph_left,
+                descriptionRes = R.string.cursor_move_left,
+                onClick = { onMove(0, -1) },
+            )
+            CursorButton(
+                testTag = "cursor_down",
+                glyphRes = R.string.cursor_glyph_down,
+                descriptionRes = R.string.cursor_move_down,
+                onClick = { onMove(1, 0) },
+            )
+            CursorButton(
+                testTag = "cursor_right",
+                glyphRes = R.string.cursor_glyph_right,
+                descriptionRes = R.string.cursor_move_right,
+                onClick = { onMove(0, 1) },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .size(MIN_CONTROL_SIZE_DP.dp)
+                    .testTag("cursor_confirm"),
+            ) {
+                // The description is resolved here — the semantics
+                // lambda is not a composable context.
+                val confirmDescription = stringResource(R.string.cursor_confirm)
+                Text(
+                    text = stringResource(R.string.cursor_glyph_confirm),
+                    modifier = Modifier.semantics {
+                        contentDescription = confirmDescription
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // The cursor position for screen readers (T23): plain text,
+        // not a live region — moving the cursor never announces.
+        Text(
+            text = stringResource(
+                R.string.cursor_position_description,
+                cursor.row,
+                cursor.column,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("cursor_position"),
+        )
+    }
+}
+
+/**
+ * One arrow of the cursor cluster (T23): a 48 dp outlined button with
+ * a glyph and a content description, so the target is described in
+ * words and reaches the WCAG 2.5.5 target size.
+ */
+@Composable
+private fun CursorButton(
+    testTag: String,
+    glyphRes: Int,
+    descriptionRes: Int,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        contentPadding = PaddingValues(0.dp),
+        modifier = Modifier
+            .size(MIN_CONTROL_SIZE_DP.dp)
+            .testTag(testTag),
+    ) {
+        // The description is resolved here — the semantics lambda is
+        // not a composable context.
+        val description = stringResource(descriptionRes)
+        Text(
+            text = stringResource(glyphRes),
+            modifier = Modifier.semantics {
+                contentDescription = description
+            },
+        )
     }
 }
 

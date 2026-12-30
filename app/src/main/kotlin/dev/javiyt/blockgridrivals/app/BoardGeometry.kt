@@ -112,6 +112,27 @@ object BoardGeometry {
     }
 
     /**
+     * Anchor of the cursor (docs/tasks/T23.md, AC-3/AC-5): the cursor
+     * cell is the desired top-left of the piece's bounding box, clamped
+     * to the valid anchor range `0..8-width` × `0..8-height` — the same
+     * convention as [dragAnchorAt], so the four corners and the bottom
+     * row stay reachable with the arrow keys without enlarging the 64
+     * cells of the board. The cursor comes from [Cell] and is always
+     * 0..7 on both axes; the clamp keeps the box on the board near the
+     * edges (the outer right edge is not a cell, so it never becomes
+     * column 8).
+     */
+    fun anchorForCursor(cursor: Cell, width: Int, height: Int): Anchor {
+        require(width in 1..Board.SIZE && height in 1..Board.SIZE) {
+            "piece ${width}x$height does not fit the board"
+        }
+        return Anchor(
+            row = cursor.row.coerceIn(0, Board.SIZE - height),
+            column = cursor.column.coerceIn(0, Board.SIZE - width),
+        )
+    }
+
+    /**
      * True when the grid fits in a screen of [widthDp] × [heightDp]
      * dp: positive space remains for the grid after the margins, the
      * header and the tray (AC-2 at 360×640 dp).

@@ -39,6 +39,17 @@ const val PANEL_GAP_DP: Float = 8f
 const val SIDE_PANEL_WIDTH_DP: Float = 232f
 
 /**
+ * Minimum side (dp) of the interactive controls added by T23
+ * (docs/tasks/T23.md, AC-5): the arrows of the cursor and the
+ * confirmation reach the WCAG 2.5.5 target size of 48 dp over the ink
+ * background. The 64 cells of the board keep the geometry of T08/T10
+ * (41.25 dp at the 360 dp reference width): the cursor gives the
+ * keyboard, d-pad and switch users a reachable target without
+ * enlarging any cell.
+ */
+const val MIN_CONTROL_SIZE_DP: Float = 48f
+
+/**
  * The four colors of the issue plus the derived shades used by the
  * color roles. Measured contrast (WCAG 2.x relative luminance, see
  * [contrastRatio]) is documented per pair; the thresholds are 4.5:1 for
