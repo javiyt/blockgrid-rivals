@@ -1,0 +1,26 @@
+# BlockGrid Rivals save document — schema v1, rules v1.
+#
+# A Free session from seed 0 after three accepted moves, one per tray
+# slot: the pair V at A1, the trio H at C1 and the step at B3. The third
+# move spent the last slot, so the engine replenished the tray from the
+# generator (batch 8, 4, 7; generator state 2670642822) and the session
+# is still playing with 9 points.
+#
+# This is the readable example required by docs/tasks/T17.md: it parses,
+# validates and round-trips through SaveSerializer unchanged. The board
+# is a single '/'-separated line, exactly as the serializer writes it.
+schema_version=1
+rules_version=1
+mode=FREE
+phase=PLAYING
+end_reason=NONE
+turn=3
+points=9
+streak=0
+board=X.XXX.../X......./.XX...../XX....../......../......../......../........
+seed=0
+deal_state=2670642822
+tray=8,4,7
+record=49
+unlocks=L01,true,16
+pref.sound=true
