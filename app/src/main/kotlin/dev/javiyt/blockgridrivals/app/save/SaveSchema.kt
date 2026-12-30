@@ -59,6 +59,18 @@ package dev.javiyt.blockgridrivals.app.save
  * never a clock reading, so a clock rewind cannot duplicate or move a
  * stamp. [MAX_STAMPS] bounds the calendar as a DoS guard and as the
  * retention policy: the store keeps the most recent stamps.
+ *
+ * The feedback preferences of T24 (docs/tasks/T24.md) ride the v4
+ * shape without a version bump: `effects`, `vibration` and
+ * `reduced_motion` join the reserved `sound` toggle in
+ * [PREFERENCE_KEYS] as optional keys of the `pref.` namespace. The
+ * parser never version-gates preferences and a v1 document may already
+ * carry `pref.sound` (fixture `saves/v1_free_midgame.txt`), so an
+ * absent key keeps the default of
+ * [dev.javiyt.blockgridrivals.app.FeedbackSettings] and every v1–v4
+ * document stays valid. An older build reads a document with the new
+ * keys as damaged and replaces it — the accepted downgrade cost of not
+ * bumping the version (recorded in the T24 plan).
  */
 object SaveSchema {
 
@@ -95,8 +107,30 @@ object SaveSchema {
     /** Prefix of the lines that carry a known user preference. */
     const val PREFIX_PREFERENCE: String = "pref."
 
-    /** Name of the single known preference: the sound toggle (T17). */
+    /**
+     * Name of the sound preference: the audio toggle, reserved since
+     * T17 and consumed by T24 (docs/tasks/T24.md).
+     */
     const val PREF_SOUND: String = "sound"
+
+    /**
+     * Name of the effects preference: the visual feedback toggle
+     * (docs/tasks/T24.md): flash and points indicator of the board.
+     */
+    const val PREF_EFFECTS: String = "effects"
+
+    /**
+     * Name of the vibration preference: the haptic feedback toggle
+     * (docs/tasks/T24.md): the system response on accepted placements.
+     */
+    const val PREF_VIBRATION: String = "vibration"
+
+    /**
+     * Name of the reduced motion preference: the instant visual
+     * alternative toggle (docs/tasks/T24.md): no animation, the points
+     * information is preserved.
+     */
+    const val PREF_REDUCED_MOTION: String = "reduced_motion"
 
     // -- Slots and revisions (schema v2, T18) ------------------------------
 
@@ -118,8 +152,20 @@ object SaveSchema {
      */
     const val KEY_REVISION: String = "revision"
 
-    /** Preferences this format knows how to carry; anything else is damaged. */
-    val PREFERENCE_KEYS: Set<String> = setOf(PREF_SOUND)
+    /**
+     * Preferences this format knows how to carry; anything else is
+     * damaged. T24 (docs/tasks/T24.md) extends the whitelist with the
+     * three feedback switches on top of the reserved [PREF_SOUND]; all
+     * four keys are optional booleans, so a document without them
+     * keeps the defaults of
+     * [dev.javiyt.blockgridrivals.app.FeedbackSettings].
+     */
+    val PREFERENCE_KEYS: Set<String> = setOf(
+        PREF_SOUND,
+        PREF_EFFECTS,
+        PREF_VIBRATION,
+        PREF_REDUCED_MOTION,
+    )
 
     // -- Payload keys ------------------------------------------------------
 

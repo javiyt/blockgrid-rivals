@@ -60,6 +60,15 @@ sealed interface AppRoute {
      * survives a configuration change without a value.
      */
     data object Tutorial : AppRoute
+
+    /**
+     * The feedback settings of docs/tasks/T24.md: the four
+     * independent switches (effects, sound, vibration and reduced
+     * motion). The route carries no parameters — the switches live in
+     * [GameViewModel.settings] — so the route survives a configuration
+     * change without a value.
+     */
+    data object Settings : AppRoute
 }
 
 /** Saves the route as a String so [rememberSaveable] can bundle it. */
@@ -73,6 +82,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             AppRoute.DailyGame -> "daily"
             AppRoute.Rewards -> "rewards"
             AppRoute.Tutorial -> "tutorial"
+            AppRoute.Settings -> "settings"
         }
     },
     restore = { text ->
@@ -82,6 +92,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             text == "daily" -> AppRoute.DailyGame
             text == "rewards" -> AppRoute.Rewards
             text == "tutorial" -> AppRoute.Tutorial
+            text == "settings" -> AppRoute.Settings
             text.startsWith("campaign:") -> AppRoute.CampaignGame(text.removePrefix("campaign:"))
             else -> AppRoute.Home
         }
@@ -110,6 +121,12 @@ private val AppRouteSaver = Saver<AppRoute, String>(
  * save-issue notices (corrupt, future version, IO error) are wired to
  * the explicit reset of the model. Back keeps pausing the session: the
  * ViewModel and the session survive the route change.
+ *
+ * T24 (docs/tasks/T24.md) adds the Settings route and the feedback
+ * wiring: Home opens the four independent switches, every flip goes
+ * through [GameViewModel.updateSetting] (document-level data) and the
+ * [sound] channel is injected into the game routes ([NoGameSound] by
+ * default, so the existing call sites keep compiling).
  */
 @Composable
 fun AppRoot(
@@ -123,6 +140,13 @@ fun AppRoot(
      * when it is present.
      */
     tutorialViewModel: TutorialViewModel? = null,
+    /**
+     * The audio channel of the feedback (docs/tasks/T24.md). Optional
+     * with a default so the existing call sites and the instrumented
+     * tests keep compiling; production injects the tone generator
+     * (MainActivity), which releases its resources on exit.
+     */
+    sound: GameSound = NoGameSound,
     modifier: Modifier = Modifier,
 ) {
     var route by rememberSaveable(stateSaver = AppRouteSaver) {
@@ -131,6 +155,9 @@ fun AppRoot(
     val progressStore = viewModel.progressStore
     val savedSessions by viewModel.savedSessions.collectAsState()
     val saveIssue by viewModel.saveIssue.collectAsState()
+    // The feedback preferences of the settings screen (T24): document-
+    // level data observed here so every flip recomposes the screen.
+    val settings by viewModel.settings.collectAsState()
 
     // Keep the Back behavior: Back returns to Home from every route but
     // Home, where the system Back keeps exiting the app.
@@ -221,6 +248,12 @@ fun AppRoot(
                     route = AppRoute.Tutorial
                 }
             },
+            onSettings = {
+                // The feedback settings (T24): the four independent
+                // switches. The entry needs no session and no catalog,
+                // so the route changes unconditionally.
+                route = AppRoute.Settings
+            },
             saveIssue = saveIssue,
             onResetCorruptedSave = { viewModel.resetCorruptedSave() },
         )
@@ -253,6 +286,18 @@ fun AppRoot(
             )
         }
 
+        AppRoute.Settings -> SettingsScreen(
+            settings = settings,
+            onSettingChange = { setting, enabled ->
+                // Every flip goes through the model (T24, AC-4): the
+                // switch updates the in-memory flow and, when a save
+                // document exists, the preferences ride the save
+                // transaction.
+                viewModel.updateSetting(setting, enabled)
+            },
+            modifier = modifier,
+        )
+
         AppRoute.DailyGame -> GameRoot(
             viewModel = viewModel,
             onBackToMap = {
@@ -261,6 +306,7 @@ fun AppRoot(
                 route = AppRoute.Home
             },
             onNextLevel = {},
+            sound = sound,
             modifier = modifier,
         )
 
@@ -289,6 +335,7 @@ fun AppRoot(
                     }
                 }
             },
+            sound = sound,
             modifier = modifier,
         )
     }

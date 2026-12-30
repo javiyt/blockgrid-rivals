@@ -183,12 +183,16 @@ object SaveValidator {
             previousStamp = stamp
         }
 
-        // Preferences: only known keys, boolean sound value.
+        // Preferences: only known keys, boolean values. T24
+        // (docs/tasks/T24.md) extended the whitelist with the feedback
+        // switches (effects, vibration, reduced_motion) on top of the
+        // reserved sound toggle: every preference is an optional
+        // boolean, so the check is the same for all of them.
         document.preferences.forEach { (key, value) ->
             if (key !in SaveSchema.PREFERENCE_KEYS) {
                 return corrupted("unknown preference key: $key")
             }
-            if (key == SaveSchema.PREF_SOUND && value != "true" && value != "false") {
+            if (value != "true" && value != "false") {
                 return corrupted("preference $key must be 'true' or 'false', was '$value'")
             }
         }

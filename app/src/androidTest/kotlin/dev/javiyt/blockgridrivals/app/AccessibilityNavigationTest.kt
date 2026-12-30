@@ -257,16 +257,19 @@ class AccessibilityNavigationTest {
         }
         assertTrue(textOf("cursor_position").contains("row 7, column 7"))
 
-        // The anchor of a 2-tall piece at the far corner clamps to
-        // (6, 6) (BoardGeometry.anchorForCursor): the confirmation at
-        // the edge is accepted on the empty board.
+        // The anchor of the 1×2 pairV at the far corner clamps the row
+        // to 6 and keeps the column at 7 — BoardGeometry.anchorForCursor
+        // clamps each axis by the piece extent (8-height, 8-width), so
+        // a 1-wide piece never clamps the column. The confirmation at
+        // the edge is accepted on the empty board and the piece
+        // occupies (6, 7) and (7, 7).
         composeTestRule.onNodeWithTag("board_grid").performKeyInput {
             pressKey(Key.Enter)
         }
         assertEquals(2L, viewModel.state.value.points)
-        assertTrue(viewModel.state.value.board.contains(Cell(6, 6)))
-        assertTrue(viewModel.state.value.board.contains(Cell(7, 6)))
-        assertFalse(viewModel.state.value.board.contains(Cell(7, 7)))
+        assertTrue(viewModel.state.value.board.contains(Cell(6, 7)))
+        assertTrue(viewModel.state.value.board.contains(Cell(7, 7)))
+        assertFalse(viewModel.state.value.board.contains(Cell(6, 6)))
     }
 
     @Test

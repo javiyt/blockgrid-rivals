@@ -27,6 +27,14 @@ import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
  */
 class MainActivity : ComponentActivity() {
 
+    // T24 (docs/tasks/T24.md, point 2): the short original non-musical
+    // tones of placing and clearing. The generator is created
+    // defensively and released on exit (AC-6); the system settings
+    // (volume, silent mode) are respected by the platform stream, and
+    // a device without audio hardware turns the calls into no-ops —
+    // the game never depends on the hardware (AC-2).
+    private val gameSound: GameSound = ToneGameSound()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The catalog is loaded once per Activity: the reader is pure
@@ -76,10 +84,18 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         campaignResult = campaignResult,
                         tutorialViewModel = tutorialViewModel,
+                        sound = gameSound,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        // T24, AC-6: the audio resources are released on exit; the
+        // release is idempotent, so a rotation never double-frees.
+        gameSound.release()
+        super.onDestroy()
     }
 }

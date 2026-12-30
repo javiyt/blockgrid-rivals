@@ -169,6 +169,15 @@ sealed interface SaveIssue {
  * - [resumeFree], [resumeCampaign], [discardSave], [retrySave] and
  *   [resetCorruptedSave] back the Home «Continue»/«New game» UI and the
  *   save-failure banner (AC-5/AC-7/AC-8).
+ *
+ * T24 (docs/tasks/T24.md) adds the feedback preferences: [settings]
+ * publishes the four independent switches (effects, sound, vibration,
+ * reduced motion) and [updateSetting] flips one of them. The switches
+ * are document-level data like the record: a loaded document restores
+ * them unconditionally (absent keys keep the defaults), and a flip is
+ * enqueued through the same save transaction when a document already
+ * exists (AC-4). The game never depends on the store to apply them
+ * (AC-2: with everything off the game plays the same).
  */
 class GameViewModel(
     private val seedSource: SeedSource,
@@ -265,6 +274,17 @@ class GameViewModel(
 
     val savedSessions: StateFlow<SavedSessions> = _savedSessions.asStateFlow()
 
+    /**
+     * The user's feedback preferences (docs/tasks/T24.md): the four
+     * independent switches of the settings screen. Document-level data
+     * like the record — a loaded document restores them, a flip rides
+     * the save transaction — but the game applies them from memory,
+     * never from the store (AC-2).
+     */
+    private val _settings = MutableStateFlow(FeedbackSettings())
+
+    val settings: StateFlow<FeedbackSettings> = _settings.asStateFlow()
+
     /** Serialized writer of the save documents; `null` without a [saveStore]. */
     private var saveWriter: SaveWriter? = null
 
@@ -307,6 +327,13 @@ class GameViewModel(
                         // the sessions only apply when the user has not
                         // started a session meanwhile (D8).
                         applyLoadedProgress(result.save)
+                        // The feedback preferences are app-level data like
+                        // the record (T24): they restore unconditionally,
+                        // even when a late load drops its sessions (D8).
+                        // Absent keys keep the defaults (FeedbackSettings).
+                        _settings.value = FeedbackSettings.fromPreferences(
+                            result.save.document.preferences,
+                        )
                         if (generation == generationAtLoad) {
                             applyLoadedSessions(result.save)
                         }
@@ -628,6 +655,28 @@ class GameViewModel(
     }
 
     /**
+     * Flips one feedback switch (docs/tasks/T24.md, AC-3/AC-4): the
+     * switch updates the in-memory flow — the game applies it from
+     * memory, never from the store (AC-2) — and, when a save document
+     * already exists, enqueues a document with the new preferences
+     * stamped with the next revision through the same transaction as
+     * [discardSave] (the settings are document-level data). Without a
+     * document the flip applies to the next save; the serialized lock
+     * keeps it from interleaving with a move.
+     */
+    fun updateSetting(setting: FeedbackSetting, enabled: Boolean) = synchronized(lock) {
+        val current = _settings.value.with(setting, enabled)
+        _settings.value = current
+        val previous = savedDocument ?: return@synchronized
+        val updated = previous.copy(
+            preferences = current.toPreferences(),
+            revision = ++revisionCounter,
+        )
+        savedDocument = updated
+        saveWriter?.enqueue(updated)
+    }
+
+    /**
      * Acknowledges a corrupted save (docs/tasks/T18.md, AC-8): the store
      * already replaced the damaged file on read (T17, AC-2), so the reset
      * only clears the explanation and enables the next save silently.
@@ -749,7 +798,11 @@ class GameViewModel(
             unlocks = unlocks,
             record = _record.value,
             stamps = stamps,
-            preferences = previous?.preferences ?: emptyMap(),
+            // The feedback preferences of the user (T24): the switches
+            // are document-level data, so every written document carries
+            // the current values — the defaults are written too, the
+            // document describes itself.
+            preferences = _settings.value.toPreferences(),
         )
     }
 
