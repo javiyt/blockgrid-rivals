@@ -51,11 +51,11 @@
     <string name="preview_line">line</string>
 
     <!-- Home screen (T15, point 1): Free, Adventure and the Daily
-         entry reserved for T19 (visible but disabled, no logic). -->
+         entry (T19 owns the Daily integration: the entry opens the
+         local daily challenge of the day). -->
     <string name="home_free">Free</string>
     <string name="home_adventure">Adventure</string>
     <string name="home_daily">Daily</string>
-    <string name="daily_coming_soon">coming soon</string>
     <string name="campaign_unavailable">Adventure is unavailable right now.</string>
 
     <!-- Chapter map (T15, point 2): panels with the chapter names of
@@ -96,6 +96,15 @@
     <string name="retry_level">Retry</string>
     <string name="back_to_map">Map</string>
     <string name="next_level">Next level</string>
+
+    <!-- Daily challenge (T19): the start date the session respects
+         even across midnight, the mirror indicator of the board and the
+         end panels (the challenge records nothing and unlocks
+         nothing; the calendar stamp is T20, out of scope). -->
+    <string name="daily_date_label">Challenge: %1$s</string>
+    <string name="daily_mirror_indicator">Mirrored board</string>
+    <string name="daily_victory_message">Daily challenge won!</string>
+    <string name="daily_defeat_message">Daily challenge failed.</string>
 
     <!-- Resume and save protection (T18): «Continue» and «New game»
          appear on Home while a session of the mode is saved and

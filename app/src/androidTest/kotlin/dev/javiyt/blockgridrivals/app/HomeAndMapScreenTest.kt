@@ -81,12 +81,12 @@ class HomeAndMapScreenTest {
         val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
         setAppRoot(CampaignLoadResult.Success(campaign), store)
 
-        // Home offers Free and Adventure (T15, point 1); Daily stays
-        // reserved and disabled (T19).
+        // Home offers Free, Adventure and Daily (T15 point 1, T19
+        // owns the Daily integration): with the catalog loaded the
+        // Daily entry is enabled and opens the challenge of the day.
         composeTestRule.onNodeWithTag("home_free").assertIsDisplayed().assertIsEnabled()
         composeTestRule.onNodeWithTag("home_adventure").assertIsDisplayed().assertIsEnabled()
-        composeTestRule.onNodeWithTag("home_daily").assertIsNotEnabled()
-        composeTestRule.onNodeWithText("coming soon").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_daily").assertIsDisplayed().assertIsEnabled()
 
         composeTestRule.onNodeWithTag("home_adventure").performClick()
 
@@ -209,6 +209,9 @@ class HomeAndMapScreenTest {
 
         composeTestRule.onNodeWithTag("home_adventure").assertIsNotEnabled()
         composeTestRule.onNodeWithText(CAMPAIGN_UNAVAILABLE).assertIsDisplayed()
+        // Daily needs the catalog (the level of the day comes from it,
+        // T19): a broken catalog keeps it out, like Adventure.
+        composeTestRule.onNodeWithTag("home_daily").assertIsNotEnabled()
 
         // Free stays available and playable.
         composeTestRule.onNodeWithTag("home_free").performClick()
@@ -255,6 +258,72 @@ class HomeAndMapScreenTest {
         composeTestRule.onNodeWithTag("home_continue_free").performClick()
         composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
         assertEquals(GamePhase.PLAYING, viewModel.state.value.phase)
+    }
+
+    @Test
+    fun dailyEntryOpensTheChallengeOfTheDayAndBackReturnsHome() {
+        // T19: the Daily entry opens the local daily challenge of the
+        // day — the session shows the campaign goals counter and the
+        // daily identity (date + mirror indicator) — and the system
+        // Back returns to Home like every other game route.
+        val campaign = realCampaign()
+        val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
+        val viewModel = setAppRoot(CampaignLoadResult.Success(campaign), store)
+
+        composeTestRule.onNodeWithTag("home_daily").performClick()
+        composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
+        // The goals counter of the level of the day (T19).
+        composeTestRule.onNodeWithTag("campaign_hud").assertIsDisplayed()
+        // The daily identity: the challenge date and the mirror
+        // indicator, stable test tags (T19).
+        composeTestRule.onNodeWithTag("daily_info").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("daily_date").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("daily_mirror").assertIsDisplayed()
+        assertEquals(GamePhase.PLAYING, viewModel.state.value.phase)
+        assertEquals(dev.javiyt.blockgridrivals.engine.GameMode.DAILY, viewModel.state.value.mode)
+
+        // Back returns to Home (T15 point 1: the Back behavior is kept).
+        pressBack()
+        composeTestRule.onNodeWithTag("home_free").assertIsDisplayed()
+    }
+
+    @Test
+    fun dailyContinueResumesTheSavedSessionWithItsStoredDate() {
+        // T19 + RULES: «If the day changes during a game the start date
+        // is respected». A saved playing daily session offers «Continue»
+        // on Home and restores the session with the date it was saved
+        // with — the clock of the device is irrelevant here.
+        val campaign = realCampaign()
+        val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
+        val savedDate = java.time.LocalDate.of(2025, 6, 15)
+        val dailyState = dev.javiyt.blockgridrivals.engine.newDailyGame(
+            campaign, campaign.version, savedDate,
+        )
+        val saveStore = CountingSaveStore(
+            LoadResult.Success(
+                validated(
+                    SaveDocument.fromEngine(dailyState).copy(freeSession = null),
+                ),
+            ),
+        )
+        val viewModel = setAppRoot(
+            CampaignLoadResult.Success(campaign),
+            store,
+            saveStore,
+        )
+
+        // The load lands: the daily session is offered (T19).
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            viewModel.savedSessions.value.daily != null
+        }
+        composeTestRule.onNodeWithTag("home_continue_daily").assertIsDisplayed()
+        assertEquals(savedDate.toString(), viewModel.savedSessions.value.daily?.challengeDate)
+
+        // «Continue» restores the session with its stored date.
+        composeTestRule.onNodeWithTag("home_continue_daily").performClick()
+        composeTestRule.onNodeWithTag("daily_info").assertIsDisplayed()
+        assertEquals(GamePhase.PLAYING, viewModel.state.value.phase)
+        assertEquals(savedDate, viewModel.state.value.challengeDate)
     }
 
     @Test

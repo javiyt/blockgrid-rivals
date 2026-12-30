@@ -33,11 +33,24 @@ package dev.javiyt.blockgridrivals.app.save
  * writer uses to drop stale documents. A v1 document migrates on read:
  * its single session becomes the slot matching its mode and the revision
  * starts at zero.
+ *
+ * Schema v3 (docs/tasks/T19.md) adds the daily challenge slot
+ * ([SLOT_PREFIX_DAILY]): the saved Daily session carries, on top of the
+ * campaign keys it shares, [KEY_CHALLENGE_DATE] (the ISO-8601 start
+ * date the session respects even across midnight) and [KEY_MIRRORED]
+ * (the mirror indicator of the daily board; the geometry is never
+ * serialized — the engine derives it from the mode). A v2 document
+ * migrates on read: its two slots are preserved and the daily slot
+ * starts empty (`dailySession = null`); the revision is preserved. A v1
+ * document migrates through the v2 chain. The geometry of the daily
+ * board is never stored: mirroring is a pure function of the session
+ * mode ([dev.javiyt.blockgridrivals.engine.mirrored]), so a save can
+ * never drift from the geometry it was played with.
  */
 object SaveSchema {
 
     /** Version of the save format understood by this reader and writer. */
-    const val SUPPORTED_SCHEMA_VERSION: Int = 2
+    const val SUPPORTED_SCHEMA_VERSION: Int = 3
 
     /**
      * Version of the game rules this writer emits; currently the single
@@ -71,6 +84,9 @@ object SaveSchema {
 
     /** Prefix of the keys carrying the saved Campaign session slot. */
     const val SLOT_PREFIX_CAMPAIGN: String = "campaign."
+
+    /** Prefix of the keys carrying the saved Daily session slot (T19). */
+    const val SLOT_PREFIX_DAILY: String = "daily."
 
     /**
      * Monotonic write counter (docs/tasks/T18.md): every persisted
@@ -109,6 +125,25 @@ object SaveSchema {
     const val KEY_REMAINING_GEMS: String = "remaining_gems"
     const val KEY_UNLOCKS: String = "unlocks"
     const val KEY_RECORD: String = "record"
+
+    // -- Daily slot keys (schema v3, T19) ---------------------------------
+
+    /**
+     * ISO-8601 calendar date of the daily challenge the session belongs
+     * to (docs/RULES.md «Local daily challenge»; T19). The start date is
+     * preserved even if the day changes mid-game; a Daily slot without
+     * it is damaged.
+     */
+    const val KEY_CHALLENGE_DATE: String = "challenge_date"
+
+    /**
+     * Mirror indicator of the daily board (`1` mirrored, `0` not).
+     * The geometry itself is never serialized: the engine mirrors the
+     * board and the piece geometries from the session mode
+     * ([dev.javiyt.blockgridrivals.engine.mirrored]), so the indicator
+     * documents the save without being a source of truth.
+     */
+    const val KEY_MIRRORED: String = "mirrored"
 
     /** Keys every session slot carries (T17 session keys). */
     val SESSION_KEYS: Set<String> = setOf(
@@ -149,20 +184,30 @@ object SaveSchema {
     /** Slot keys of a v2 document: session keys plus campaign keys. */
     val SLOT_KEYS: Set<String> = SESSION_KEYS + CAMPAIGN_KEYS
 
+    /**
+     * Keys only the Daily slot carries on top of the slot keys
+     * (schema v3, T19): the challenge date and the mirror indicator.
+     */
+    val DAILY_ONLY_KEYS: Set<String> = setOf(KEY_CHALLENGE_DATE, KEY_MIRRORED)
+
+    /** Slot keys of the Daily slot: the slot keys plus the daily keys. */
+    val DAILY_SLOT_KEYS: Set<String> = SLOT_KEYS + DAILY_ONLY_KEYS
+
     /** Flat v1 session keys (schema v1 carried one unsuffixed session). */
     val LEGACY_SESSION_KEYS: Set<String> = SLOT_KEYS
 
     /**
-     * Every non-preference payload key of the current (v2) format; used
+     * Every non-preference payload key of the current (v3) format; used
      * by the strict parser. The flat session keys of v1 are deliberately
      * absent: they are only recognized while migrating a v1 document.
      */
     val PAYLOAD_KEYS: Set<String> = SHARED_KEYS +
         SLOT_KEYS.map { SLOT_PREFIX_FREE + it } +
-        SLOT_KEYS.map { SLOT_PREFIX_CAMPAIGN + it }
+        SLOT_KEYS.map { SLOT_PREFIX_CAMPAIGN + it } +
+        DAILY_SLOT_KEYS.map { SLOT_PREFIX_DAILY + it }
 
     /**
-     * Every key any known format version may carry: the v2 payload keys
+     * Every key any known format version may carry: the v3 payload keys
      * plus the flat v1 session keys. Used by the scanner to reject
      * unknown keys before either parser runs.
      */
@@ -172,8 +217,15 @@ object SaveSchema {
         // The campaign keys are a subset of the slot keys; keep the
         // invariant explicit so a typo cannot slip through silently.
         require(SLOT_KEYS.containsAll(CAMPAIGN_KEYS))
+        // The daily keys are a strict extension of the slot keys: a
+        // Daily slot carries everything a Campaign slot carries plus
+        // the date and the mirror indicator (T19).
+        require(DAILY_SLOT_KEYS.containsAll(SLOT_KEYS))
+        require(DAILY_ONLY_KEYS.intersect(SLOT_KEYS).isEmpty()) {
+            "daily keys must not collide with the shared slot keys"
+        }
         require(PAYLOAD_KEYS.intersect(LEGACY_SESSION_KEYS).isEmpty()) {
-            "v2 payload keys must not collide with flat v1 session keys"
+            "v3 payload keys must not collide with flat v1 session keys"
         }
     }
 
@@ -183,6 +235,9 @@ object SaveSchema {
     /** Key of [key] inside the Campaign slot. */
     fun campaignKey(key: String): String = SLOT_PREFIX_CAMPAIGN + key
 
+    /** Key of [key] inside the Daily slot (T19). */
+    fun dailyKey(key: String): String = SLOT_PREFIX_DAILY + key
+
     /**
      * Strips a slot prefix from [key]; returns `null` when [key] belongs
      * to no slot (a shared or preference key).
@@ -190,6 +245,7 @@ object SaveSchema {
     fun slotKeyOf(key: String): String? = when {
         key.startsWith(SLOT_PREFIX_FREE) -> key.removePrefix(SLOT_PREFIX_FREE)
         key.startsWith(SLOT_PREFIX_CAMPAIGN) -> key.removePrefix(SLOT_PREFIX_CAMPAIGN)
+        key.startsWith(SLOT_PREFIX_DAILY) -> key.removePrefix(SLOT_PREFIX_DAILY)
         else -> null
     }
 }

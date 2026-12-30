@@ -88,15 +88,17 @@ class SaveSerializerTest {
         // doubles as a guard: adding a field to any of these classes
         // fails here until the format and the sheet are updated. The
         // v2 shape (T18) replaces `session` with the two mode slots and
-        // adds the write revision.
+        // adds the write revision; the v3 shape (T19) adds the daily
+        // slot with its challenge date and mirror indicator.
         val allowed = mapOf(
             SaveDocument::class.java to setOf(
                 "schemaVersion", "rulesVersion", "revision",
-                "freeSession", "campaignSession", "unlocks", "record", "preferences",
+                "freeSession", "campaignSession", "dailySession", "unlocks", "record", "preferences",
             ),
             SavedSession::class.java to setOf(
                 "mode", "phase", "endReason", "board", "seed", "dealState",
                 "tray", "turn", "points", "streak", "campaign",
+                "challengeDate", "mirrored",
             ),
             SavedCampaign::class.java to setOf(
                 "levelId", "contentVersion", "trays", "goalLines", "goalGems",
@@ -128,8 +130,8 @@ class SaveSerializerTest {
             "empty document" to "",
             "garbage" to "this is not a save file",
             "truncated" to valid.substring(0, valid.length / 2),
-            "missing schema version" to valid.replace("schema_version=2\n", ""),
-            "non-integer schema version" to valid.replace("schema_version=2", "schema_version=one"),
+            "missing schema version" to valid.replace("schema_version=3\n", ""),
+            "non-integer schema version" to valid.replace("schema_version=3", "schema_version=one"),
             "unknown key" to "$valid\nbogus_key=1",
             "duplicate key" to "$valid\nrecord=99",
             "unknown preference" to "$valid\npref.mood=happy",

@@ -19,11 +19,16 @@ import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.PlayAction
 import dev.javiyt.blockgridrivals.engine.PlayResult
+import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLevel
 import dev.javiyt.blockgridrivals.engine.campaignSessionId
+import dev.javiyt.blockgridrivals.engine.dailyLevelIndex
+import dev.javiyt.blockgridrivals.engine.dailySessionId
 import dev.javiyt.blockgridrivals.engine.newCampaignGame
+import dev.javiyt.blockgridrivals.engine.newDailyGame
 import dev.javiyt.blockgridrivals.engine.newGame
 import dev.javiyt.blockgridrivals.engine.play
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,10 +63,21 @@ data class SavedSessions(
 
     /** The saved campaign session that «Continue» resumes (AC-7); `null` otherwise. */
     val campaign: CampaignResume? = null,
+
+    /** The saved daily session that «Continue» resumes (T19); `null` otherwise. */
+    val daily: DailyResume? = null,
 )
 
 /** A saved campaign session offered as «Continue» (docs/tasks/T18.md, AC-7). */
 data class CampaignResume(val levelId: String, val contentVersion: Int)
+
+/**
+ * A saved daily session offered as «Continue» (docs/tasks/T19.md): the
+ * level of the day it belongs to and its ISO-8601 start date, the date
+ * the session respects even across midnight (docs/RULES.md: «If the day
+ * changes during a game the start date is respected»).
+ */
+data class DailyResume(val levelId: String, val challengeDate: String)
 
 /**
  * Why a saved game could not be offered (docs/tasks/T18.md, AC-8);
@@ -121,6 +137,15 @@ sealed interface SaveIssue {
  * constructor calls and the trailing [newSession] lambda of the tests
  * keep compiling (regression of T08–T10).
  *
+ * T19 (docs/tasks/T19.md) adds the daily challenge orchestration:
+ * [startDaily] publishes the mirrored session of the day from the
+ * [todayProvider] seam (the engine stays pure: the date enters as a
+ * value), a playing daily session is resumed with the identity of its
+ * start date even if the day changed mid-game, [resumeDaily] restores
+ * the saved daily session with its stored date, and the daily session
+ * never records a campaign victory nor grows the Free record (the
+ * challenge «does not unlock levels», docs/RULES.md).
+ *
  * T18 (docs/tasks/T18.md) adds the save orchestration:
  *
  * - a load at construction, guarded by a generation counter so a late
@@ -152,6 +177,13 @@ class GameViewModel(
      * `this`-extension properties in constructor default values.
      */
     scope: CoroutineScope? = null,
+    /**
+     * Local date source of the daily challenge (docs/tasks/T19.md):
+     * the only clock of the app. The engine stays pure (the date
+     * enters [newDailyGame] as a value), so tests inject a fixed or
+     * mutable date instead of the system one.
+     */
+    private val todayProvider: () -> LocalDate = LocalDate::now,
     private val newCampaignSession: (CampaignLevel, Int) -> GameState = ::newCampaignGame,
     private val newSession: (Long) -> GameState = ::newGame,
 ) : ViewModel() {
@@ -167,6 +199,14 @@ class GameViewModel(
      * it to recreate the same level (T15, point 3).
      */
     private var activeCampaign: Pair<CampaignLevel, Int>? = null
+
+    /**
+     * The daily session currently published (campaign document, content
+     * version); `null` outside a daily session. [restart] uses it to
+     * recreate the same session of the same day (T19: the start date
+     * travels with the session, so the recreated identity is the same).
+     */
+    private var activeDaily: Pair<Campaign, Int>? = null
 
     /** Single observable state of the session (docs/ARCHITECTURE.md). */
     private val _state = MutableStateFlow(newSession(seedSource.nextSeed()))
@@ -212,6 +252,9 @@ class GameViewModel(
 
     /** The loaded campaign session offered as «Continue»; consumed on resume. */
     private var loadedCampaignState: GameState? = null
+
+    /** The loaded daily session offered as «Continue»; consumed on resume. */
+    private var loadedDailyState: GameState? = null
 
     /**
      * Generation counter of the user-facing sessions (D8): every action
@@ -296,6 +339,9 @@ class GameViewModel(
      * double-unlock nor lower the best score (T15, point 3).
      */
     private fun recordCampaignVictoryIfWon(state: GameState) {
+        // The daily challenge never records a victory nor unlocks a
+        // level (docs/RULES.md: «The challenge does not unlock
+        // levels», T19): only the campaign mode reaches the store.
         if (state.mode == GameMode.CAMPAIGN &&
             state.phase == GamePhase.WON &&
             state.endReason == EndReason.VICTORY
@@ -326,6 +372,7 @@ class GameViewModel(
             return@synchronized false
         }
         generation++
+        activeDaily = null
         // Engaging a campaign session abandons the «Continue» offer of
         // the mode (AC-7): the live session supersedes the disk shortcut.
         consumeOffer(GameMode.CAMPAIGN)
@@ -360,6 +407,7 @@ class GameViewModel(
     fun startFree(forceNew: Boolean = false) = synchronized(lock) {
         generation++
         activeCampaign = null
+        activeDaily = null
         consumeOffer(GameMode.FREE)
         val current = _state.value
         if (forceNew || current.mode != GameMode.FREE || current.phase != GamePhase.PLAYING) {
@@ -384,6 +432,75 @@ class GameViewModel(
     }
 
     /**
+     * Starts the daily challenge of today (docs/tasks/T19.md): the
+     * level of the day is picked by [dailyLevelIndex] from
+     * [todayProvider] — the only clock of the app; the engine receives
+     * the date as a value. A daily session that is still playing is
+     * resumed with its own identity; the start date of a session that
+     * crossed midnight mid-game is never recalculated (the date travels
+     * in [GameState.challengeDate]). When the previous challenge ended,
+     * starting Daily offers the challenge of the current day
+     * (docs/RULES.md: «When it ends the current challenge is offered»).
+     *
+     * The daily session is separate from the campaign one: it shares
+     * the finite batches and the goals of the level but never records a
+     * victory nor unlocks a level ([recordCampaignVictoryIfWon] only
+     * records [GameMode.CAMPAIGN]). Returns false and leaves the state
+     * untouched when the catalog cannot serve the level of the day.
+     */
+    fun startDaily(campaign: Campaign, contentVersion: Int): Boolean = synchronized(lock) {
+        val date = todayProvider()
+        val epochDay = date.toEpochDay()
+        val level = campaign.levels.getOrNull(dailyLevelIndex(epochDay))
+            ?: return@synchronized false
+        generation++
+        // Engaging a daily session abandons the «Continue» offer of
+        // the mode (the live session supersedes the disk shortcut).
+        consumeOffer(GameMode.DAILY)
+        val current = _state.value
+        if (current.mode == GameMode.DAILY &&
+            current.phase == GamePhase.PLAYING &&
+            current.deal.seed == dailySessionId(contentVersion, level.id, epochDay)
+        ) {
+            // The paused daily session of this very day is already
+            // published: resume it, do not recreate it.
+            return@synchronized true
+        }
+        _state.value = newDailyGame(campaign, contentVersion, date)
+        activeCampaign = null
+        activeDaily = campaign to contentVersion
+        true
+    }
+
+    /**
+     * Restores the saved daily session offered as «Continue»
+     * (docs/tasks/T19.md): the session keeps the start date it was
+     * saved with — restoring at midnight preserves the date
+     * (docs/RULES.md: «If the day changes during a game the start date
+     * is respected»). Returns false and leaves the state untouched
+     * when there is no playing daily session, when the catalog of
+     * [campaign] does not serve the level of its day, or when the
+     * offer was already consumed.
+     */
+    fun resumeDaily(campaign: Campaign): Boolean = synchronized(lock) {
+        val loaded = loadedDailyState ?: return@synchronized false
+        val progress = loaded.campaign ?: return@synchronized false
+        val date = loaded.challengeDate ?: return@synchronized false
+        if (loaded.phase != GamePhase.PLAYING) return@synchronized false
+        // The resumed session belongs to this catalog: the day resolves
+        // the same level the session was saved with.
+        val level = campaign.levels.getOrNull(dailyLevelIndex(date.toEpochDay()))
+            ?: return@synchronized false
+        if (level.id != progress.levelId) return@synchronized false
+        generation++
+        _state.value = loaded
+        activeCampaign = null
+        activeDaily = campaign to progress.contentVersion
+        consumeOffer(GameMode.DAILY)
+        true
+    }
+
+    /**
      * Drops the «Continue» offer of [mode] (docs/tasks/T18.md): the
      * session the offer referred to is gone — it was resumed, discarded,
      * superseded by a new session of the mode, or it just ended (a
@@ -399,6 +516,11 @@ class GameViewModel(
             GameMode.CAMPAIGN -> {
                 loadedCampaignState = null
                 _savedSessions.value = _savedSessions.value.copy(campaign = null)
+            }
+
+            GameMode.DAILY -> {
+                loadedDailyState = null
+                _savedSessions.value = _savedSessions.value.copy(daily = null)
             }
         }
     }
@@ -438,12 +560,14 @@ class GameViewModel(
         val hasSlot = when (mode) {
             GameMode.FREE -> previous.freeSession != null
             GameMode.CAMPAIGN -> previous.campaignSession != null
+            GameMode.DAILY -> previous.dailySession != null
         }
         if (!hasSlot) return@synchronized
         generation++
         val discarded = when (mode) {
             GameMode.FREE -> previous.copy(freeSession = null)
             GameMode.CAMPAIGN -> previous.copy(campaignSession = null)
+            GameMode.DAILY -> previous.copy(dailySession = null)
         }.copy(revision = ++revisionCounter)
         savedDocument = discarded
         consumeOffer(mode)
@@ -485,6 +609,11 @@ class GameViewModel(
      * board»): the level and the content version are remembered, so the
      * recreated session is deterministic and never asks the seed source.
      *
+     * A daily session restarts the same day (T19): the campaign
+     * document, the content version and the start date are remembered,
+     * so the recreated session has the same identity, batches, board
+     * and date — the start date is never recalculated from the clock.
+     *
      * The Free record survives the restart (docs/tasks/T18.md, AC-6):
      * the record is app-level data, not session data.
      */
@@ -492,15 +621,33 @@ class GameViewModel(
         synchronized(lock) {
             generation++
             val campaign = activeCampaign
-            if (campaign != null && _state.value.mode == GameMode.CAMPAIGN) {
-                // A restart abandons the current session: the «Continue»
-                // offer of that mode is stale (AC-2).
-                consumeOffer(GameMode.CAMPAIGN)
-                val (level, contentVersion) = campaign
-                _state.value = newCampaignSession(level, contentVersion)
+            val daily = activeDaily
+            val date = if (_state.value.mode == GameMode.DAILY) {
+                _state.value.challengeDate
             } else {
-                consumeOffer(GameMode.FREE)
-                _state.value = newSession(seedSource.nextSeed())
+                null
+            }
+            when {
+                campaign != null && _state.value.mode == GameMode.CAMPAIGN -> {
+                    // A restart abandons the current session: the
+                    // «Continue» offer of that mode is stale (AC-2).
+                    consumeOffer(GameMode.CAMPAIGN)
+                    val (level, contentVersion) = campaign
+                    _state.value = newCampaignSession(level, contentVersion)
+                }
+
+                daily != null && date != null -> {
+                    // The daily restart restores the same day with its
+                    // start date (T19): same identity, batches and board.
+                    consumeOffer(GameMode.DAILY)
+                    val (document, contentVersion) = daily
+                    _state.value = newDailyGame(document, contentVersion, date)
+                }
+
+                else -> {
+                    consumeOffer(GameMode.FREE)
+                    _state.value = newSession(seedSource.nextSeed())
+                }
             }
         }
     }
@@ -550,6 +697,7 @@ class GameViewModel(
             revision = ++revisionCounter,
             freeSession = if (state.mode == GameMode.FREE) session else previous?.freeSession,
             campaignSession = if (state.mode == GameMode.CAMPAIGN) session else previous?.campaignSession,
+            dailySession = if (state.mode == GameMode.DAILY) session else previous?.dailySession,
             unlocks = unlocks,
             record = _record.value,
             preferences = previous?.preferences ?: emptyMap(),
@@ -603,6 +751,19 @@ class GameViewModel(
                 loadedCampaignState = campaign
                 _savedSessions.value = _savedSessions.value.copy(
                     campaign = CampaignResume(progress.levelId, progress.contentVersion),
+                )
+            }
+        }
+        val daily = save.dailyState
+        if (daily != null && daily.phase == GamePhase.PLAYING) {
+            val progress = daily.campaign
+            val date = daily.challengeDate
+            if (progress != null && date != null) {
+                // The offer carries the stored start date (T19): the
+                // «Continue» journey restores the date, not the clock.
+                loadedDailyState = daily
+                _savedSessions.value = _savedSessions.value.copy(
+                    daily = DailyResume(progress.levelId, date.toString()),
                 )
             }
         }

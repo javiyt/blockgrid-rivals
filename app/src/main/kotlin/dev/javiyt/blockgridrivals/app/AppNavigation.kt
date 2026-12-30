@@ -34,6 +34,14 @@ sealed interface AppRoute {
 
     /** The Adventure session of level [levelId] inside [GameRoot]. */
     data class CampaignGame(val levelId: String) : AppRoute
+
+    /**
+     * The local daily challenge session inside [GameRoot]
+     * (docs/tasks/T19.md). The route carries no parameters: the day
+     * lives in the session ([GameState.challengeDate]), so the route
+     * survives a configuration change without a calendar value.
+     */
+    data object DailyGame : AppRoute
 }
 
 /** Saves the route as a String so [rememberSaveable] can bundle it. */
@@ -44,12 +52,14 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             AppRoute.ChapterMap -> "map"
             AppRoute.FreeGame -> "free"
             is AppRoute.CampaignGame -> "campaign:${route.levelId}"
+            AppRoute.DailyGame -> "daily"
         }
     },
     restore = { text ->
         when {
             text == "map" -> AppRoute.ChapterMap
             text == "free" -> AppRoute.FreeGame
+            text == "daily" -> AppRoute.DailyGame
             text.startsWith("campaign:") -> AppRoute.CampaignGame(text.removePrefix("campaign:"))
             else -> AppRoute.Home
         }
@@ -144,6 +154,28 @@ fun AppRoot(
                     }
                 }
             },
+            onDaily = {
+                // The daily challenge (T19): the model picks the level
+                // of the day from the catalog and the injected date
+                // source; the route changes only when the session
+                // actually started (the same contract as Free and
+                // campaign).
+                val campaign = (campaignResult as? CampaignLoadResult.Success)?.campaign
+                if (campaign != null && viewModel.startDaily(campaign, campaign.version)) {
+                    route = AppRoute.DailyGame
+                }
+            },
+            canContinueDaily = savedSessions.daily != null,
+            onContinueDaily = {
+                // «Continue» resumes the saved daily session with the
+                // start date it was saved with (T19): restoring at
+                // midnight preserves the date. The route changes only
+                // when the session is actually restored.
+                val campaign = (campaignResult as? CampaignLoadResult.Success)?.campaign
+                if (campaign != null && viewModel.resumeDaily(campaign)) {
+                    route = AppRoute.DailyGame
+                }
+            },
             saveIssue = saveIssue,
             onResetCorruptedSave = { viewModel.resetCorruptedSave() },
         )
@@ -156,6 +188,17 @@ fun AppRoot(
                     route = AppRoute.CampaignGame(level.id)
                 }
             },
+            modifier = modifier,
+        )
+
+        AppRoute.DailyGame -> GameRoot(
+            viewModel = viewModel,
+            onBackToMap = {
+                // The daily session has no map: the secondary exit is
+                // Home (the Back behavior already returns there).
+                route = AppRoute.Home
+            },
+            onNextLevel = {},
             modifier = modifier,
         )
 

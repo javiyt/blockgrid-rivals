@@ -38,9 +38,18 @@ sealed class ParseResult {
  * The document also carries `revision`, the monotonic write counter of
  * the serialized save writer. A v1 document (one unsuffixed session) is
  * migrated on read: its session becomes the slot matching its mode and
- * the revision starts at zero. Documents of a newer schema version are
- * parsed with the current shape and classified by [SaveValidator] as
- * [LoadResult.FutureVersion], never downgraded.
+ * the revision starts at zero.
+ *
+ * Schema v3 (docs/tasks/T19.md) adds the Daily slot (`daily.`): on top
+ * of the campaign keys it shares, a Daily session carries
+ * `challenge_date` (the ISO-8601 start date the session respects across
+ * midnight) and `mirrored` (the mirror indicator of the board; the
+ * geometry is never serialized — the engine derives it from the mode).
+ * A v2 document migrates on read: its slots are preserved, the daily
+ * slot starts empty and the revision is preserved; a v1 document
+ * travels the full chain v1 -> v2 -> v3. Documents of a newer schema
+ * version are parsed with the current shape and classified by
+ * [SaveValidator] as [LoadResult.FutureVersion], never downgraded.
  *
  * Serialization is deterministic: the same document always produces the
  * same bytes, which the round-trip tests rely on.
@@ -56,7 +65,7 @@ object SaveSerializer {
             "# BlockGrid Rivals save — schema v${document.schemaVersion}, " +
                 "rules v${document.rulesVersion}.",
         )
-        appendLine("# Format and keys documented in docs/tasks/T18.md; '#' lines are comments.")
+        appendLine("# Format and keys documented in docs/tasks/T19.md; '#' lines are comments.")
         appendLine("${SaveSchema.KEY_SCHEMA_VERSION}=${document.schemaVersion}")
         appendLine("${SaveSchema.KEY_RULES_VERSION}=${document.rulesVersion}")
         appendLine("${SaveSchema.KEY_REVISION}=${document.revision}")
@@ -66,6 +75,9 @@ object SaveSerializer {
         }
         document.campaignSession?.let { session ->
             appendSlot(this, SaveSchema.SLOT_PREFIX_CAMPAIGN, session)
+        }
+        document.dailySession?.let { session ->
+            appendSlot(this, SaveSchema.SLOT_PREFIX_DAILY, session)
         }
 
         appendLine(
@@ -125,6 +137,17 @@ object SaveSerializer {
                         campaign.remainingGems.joinToString(";") { "${it.row},${it.column}" }
                     },
             )
+        }
+
+        // The Daily slot carries the challenge date and the mirror
+        // indicator on top of the campaign keys (schema v3, T19). The
+        // geometry is never written: the engine mirrors from the mode.
+        if (session.mode == GameMode.DAILY) {
+            out.appendLine(
+                "$prefix${SaveSchema.KEY_CHALLENGE_DATE}=" +
+                    (session.challengeDate ?: SaveSchema.EMPTY),
+            )
+            out.appendLine("$prefix${SaveSchema.KEY_MIRRORED}=${if (session.mirrored) 1 else 0}")
         }
     }
 
@@ -202,9 +225,10 @@ object SaveSerializer {
         }
 
         // The version gate lives in the validator, but the shape dispatch
-        // lives here: v1 carries one unsuffixed session, v2 carries one
-        // slot per mode. A newer version is parsed with the current shape
-        // and the validator classifies it as future (never downgraded).
+        // lives here: v1 carries one unsuffixed session, v2 and v3 carry
+        // one slot per mode (v3 adds the daily slot). A newer version is
+        // parsed with the current shape and the validator classifies it
+        // as future (never downgraded).
         return when {
             schemaVersion < 1 -> ParseResult.Invalid("unsupported schema version: $schemaVersion")
             schemaVersion == 1 -> parseLegacy(values, rulesVersion, unlocks, record, preferences)
@@ -214,9 +238,12 @@ object SaveSerializer {
 
     /**
      * Parses a schema v1 document (one unsuffixed session) and migrates
-     * it to v2: the session becomes the slot matching its mode and the
-     * revision starts at zero (docs/tasks/T18.md). Slot-prefixed keys and
-     * the revision key are not part of v1 and are rejected.
+     * it towards the current schema through the v2 shape: the session
+     * becomes the slot matching its mode, the revision starts at zero
+     * and the daily slot is empty (the v1 -> v2 -> v3 chain of T18/T19;
+     * a v1 document carries no daily data, so the v2 -> v3 step adds
+     * nothing). Slot-prefixed keys and the revision key are not part of
+     * v1 and are rejected.
      */
     private fun parseLegacy(
         values: Map<String, String>,
@@ -237,6 +264,11 @@ object SaveSerializer {
             parseSession(values, "")
         } catch (invalid: SaveInvalid) {
             return ParseResult.Invalid(invalid.reason)
+        }
+        if (session.mode == GameMode.DAILY) {
+            // The daily mode is part of schema v3 only (T19): a v1
+            // document cannot carry it, and it must not be dropped.
+            return ParseResult.Invalid("daily mode is not part of schema v1")
         }
         val migrated = if (session.mode == GameMode.CAMPAIGN) {
             val campaign = try {
@@ -260,6 +292,7 @@ object SaveSerializer {
                 revision = 0L,
                 freeSession = if (migrated.mode == GameMode.FREE) migrated else null,
                 campaignSession = if (migrated.mode == GameMode.CAMPAIGN) migrated else null,
+                dailySession = null,
                 unlocks = unlocks,
                 record = record,
                 preferences = preferences,
@@ -268,9 +301,12 @@ object SaveSerializer {
     }
 
     /**
-     * Parses a schema v2 document: one slot per game mode plus the
-     * revision. Flat v1 session keys are rejected; a missing slot is
-     * `null`, and a slot whose keys are present must be complete.
+     * Parses a schema v2 or v3 document: one slot per game mode plus the
+     * revision (v3 adds the daily slot, T19). Flat v1 session keys are
+     * rejected; a missing slot is `null`, and a slot whose keys are
+     * present must be complete. A v2 document migrates on read: the
+     * daily slot starts empty and the revision is preserved; daily keys
+     * are not part of v2 and are rejected.
      */
     private fun parseCurrent(
         values: Map<String, String>,
@@ -290,6 +326,15 @@ object SaveSerializer {
             return ParseResult.Invalid("flat session key $flatKey is not part of schema v2")
         }
 
+        // The daily slot is part of schema v3 only (T19): a v2 document
+        // carrying daily keys is malformed, not migratable.
+        if (schemaVersion < 3) {
+            val dailyKey = values.keys.firstOrNull { it.startsWith(SaveSchema.SLOT_PREFIX_DAILY) }
+            if (dailyKey != null) {
+                return ParseResult.Invalid("daily key $dailyKey is not part of schema v2")
+            }
+        }
+
         val free = try {
             parseSlot(values, SaveSchema.SLOT_PREFIX_FREE, "free")
         } catch (invalid: SaveInvalid) {
@@ -300,14 +345,27 @@ object SaveSerializer {
         } catch (invalid: SaveInvalid) {
             return ParseResult.Invalid(invalid.reason)
         }
+        val daily = if (schemaVersion >= 3) {
+            try {
+                parseSlot(values, SaveSchema.SLOT_PREFIX_DAILY, "daily")
+            } catch (invalid: SaveInvalid) {
+                return ParseResult.Invalid(invalid.reason)
+            }
+        } else {
+            null
+        }
 
         return ParseResult.Success(
             SaveDocument(
-                schemaVersion = schemaVersion,
+                // A migrated document (v2 -> v3) carries the supported
+                // version; a document at or above it keeps its version so
+                // the validator can classify a future document.
+                schemaVersion = maxOf(schemaVersion, SaveSchema.SUPPORTED_SCHEMA_VERSION),
                 rulesVersion = rulesVersion,
                 revision = revision,
                 freeSession = free,
                 campaignSession = campaign,
+                dailySession = daily,
                 unlocks = unlocks,
                 record = record,
                 preferences = preferences,
@@ -318,8 +376,10 @@ object SaveSerializer {
     /**
      * Parses one slot under [prefix]. Returns `null` when the slot is
      * absent (no key of the slot at all); a slot whose mode key is
-     * present must carry every session key, and a CAMPAIGN session must
-     * carry its campaign keys. [failure] carries the first error.
+     * present must carry every session key, a CAMPAIGN or DAILY session
+     * must carry its campaign keys, and a DAILY session must carry the
+     * daily keys (challenge date and mirror indicator, T19).
+     * [failure] carries the first error.
      */
     private fun parseSlot(
         values: Map<String, String>,
@@ -335,16 +395,58 @@ object SaveSerializer {
             return null
         }
         val session = parseSession(values, prefix)
-        if (session.mode == GameMode.CAMPAIGN) {
-            val campaign = parseCampaign(values, prefix)
-            return session.copy(campaign = campaign)
+        // Key ownership per slot (T18/T19): the campaign keys belong to
+        // the Campaign and Daily slots, the daily keys to the Daily slot
+        // only; a slot carrying another slot's keys is malformed.
+        if (session.mode == GameMode.FREE) {
+            val stray = SaveSchema.CAMPAIGN_KEYS.firstOrNull { prefix + it in values }
+            if (stray != null) {
+                throw SaveInvalid("campaign key $stray present in the $slotName slot")
+            }
         }
-        // A Free session must not carry campaign keys (v1 rule, per slot).
-        val stray = SaveSchema.CAMPAIGN_KEYS.firstOrNull { prefix + it in values }
-        if (stray != null) {
-            throw SaveInvalid("campaign key $stray present in the $slotName slot")
+        if (session.mode != GameMode.DAILY) {
+            val strayDaily = SaveSchema.DAILY_ONLY_KEYS.firstOrNull { prefix + it in values }
+            if (strayDaily != null) {
+                throw SaveInvalid("daily key $strayDaily present in the $slotName slot")
+            }
+        }
+        if (session.mode == GameMode.CAMPAIGN || session.mode == GameMode.DAILY) {
+            val campaign = parseCampaign(values, prefix)
+            return if (session.mode == GameMode.DAILY) {
+                session.copy(
+                    campaign = campaign,
+                    challengeDate = parseChallengeDate(values, prefix),
+                    mirrored = parseMirrored(values, prefix),
+                )
+            } else {
+                session.copy(campaign = campaign)
+            }
         }
         return session
+    }
+
+    /**
+     * Parses the challenge date of a Daily slot (T19): the key must be
+     * present and non-empty. The value is passed through as text; the
+     * validator checks that it is ISO-8601.
+     */
+    private fun parseChallengeDate(values: Map<String, String>, prefix: String): String {
+        val date = values[prefix + SaveSchema.KEY_CHALLENGE_DATE]
+        if (date.isNullOrEmpty() || date == SaveSchema.EMPTY) {
+            throw SaveInvalid("missing or empty ${prefix}${SaveSchema.KEY_CHALLENGE_DATE}")
+        }
+        return date
+    }
+
+    /** Parses the mirror indicator of a Daily slot (T19): `1` or `0`. */
+    private fun parseMirrored(values: Map<String, String>, prefix: String): Boolean {
+        return when (values[prefix + SaveSchema.KEY_MIRRORED]) {
+            "1" -> true
+            "0" -> false
+            else -> throw SaveInvalid(
+                "missing or invalid ${prefix}${SaveSchema.KEY_MIRRORED} (expected 1 or 0)",
+            )
+        }
     }
 
     /**
@@ -357,6 +459,7 @@ object SaveSerializer {
             null -> throw SaveInvalid("missing ${prefix}${SaveSchema.KEY_MODE}")
             "FREE" -> GameMode.FREE
             "CAMPAIGN" -> GameMode.CAMPAIGN
+            "DAILY" -> GameMode.DAILY
             else -> throw SaveInvalid("unknown mode: ${values[prefix + SaveSchema.KEY_MODE]}")
         }
         val phase = when (values[prefix + SaveSchema.KEY_PHASE]) {

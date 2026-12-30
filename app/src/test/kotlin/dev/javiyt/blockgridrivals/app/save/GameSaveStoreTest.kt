@@ -176,17 +176,18 @@ class GameSaveStoreTest {
 
     @Test
     fun `a future version is preserved and blocks overwrites`() {
-        // Simulate a newer build: write the v3 fixture (the current v2
-        // shape with a newer version) into the store file through the
+        // Simulate a newer build: write the v4 fixture (the current
+        // slot shape with a newer version; T19 bumped the format to v3,
+        // so the future fixture is v4) into the store file through the
         // same DataStore instance (one instance per file).
         val file = File(temporaryFolder.root, DataStoreGameSaveStore.FILE_NAME)
         val dataStore = PreferenceDataStoreFactory.create(produceFile = { file })
         val store = DataStoreGameSaveStore(dataStore, file)
-        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v3_future.txt") } }
+        runBlocking { dataStore.edit { it[DataStoreGameSaveStore.SAVE_KEY] = fixture("v4_future.txt") } }
         val bytesBefore = file.readBytes()
 
         val result = runBlocking { store.load() }
-        assertEquals(LoadResult.FutureVersion(3), result)
+        assertEquals(LoadResult.FutureVersion(4), result)
 
         // AC-2: an older build must not clobber the newer file.
         val outcome = runBlocking { store.save(SaveDocument.fromEngine(newGame(0L))) }

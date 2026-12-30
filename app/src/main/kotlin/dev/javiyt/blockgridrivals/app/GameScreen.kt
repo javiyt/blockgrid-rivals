@@ -57,13 +57,13 @@ import dev.javiyt.blockgridrivals.engine.GameMode
 import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.Offset
-import dev.javiyt.blockgridrivals.engine.PieceId
 import dev.javiyt.blockgridrivals.engine.PlayRejection
 import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.Shape
 import dev.javiyt.blockgridrivals.engine.ShapeCatalog
 import dev.javiyt.blockgridrivals.engine.TRAY_SIZE
 import dev.javiyt.blockgridrivals.engine.inspect
+import dev.javiyt.blockgridrivals.engine.mirrored
 import dev.javiyt.blockgridrivals.engine.newGame
 import dev.javiyt.blockgridrivals.engine.resolve
 
@@ -300,6 +300,15 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * terminal panel (AC-6) — and the save-failure banner with [onRetrySave]
  * (AC-3/D7): when the last write failed, the banner warns and offers a
  * retry that rewrites the retained snapshot without replaying the move.
+ *
+ * T19 (docs/tasks/T19.md) adds the daily challenge: the session plays
+ * the mirrored variant of the board and of the piece geometries, so the
+ * selection preview and the tray render the mirrored shapes
+ * ([Shape.mirrored], the engine derives them from the mode — the
+ * geometry is never stored); the header shows the challenge date and
+ * the mirror indicator, and the end panels offer the retry of the same
+ * day. The goals counter is the campaign HUD: the daily session carries
+ * the finite batches and the goals of the level of the day.
  */
 @Composable
 fun GameScreen(
@@ -323,10 +332,16 @@ fun GameScreen(
     modifier: Modifier = Modifier,
 ) {
     // The piece of the selected slot, if any: the drag needs the shape
-    // to compute the anchor under the finger (T10).
+    // to compute the anchor under the finger (T10). The daily challenge
+    // (T19) plays the mirrored geometry of each piece within its box,
+    // so the preview and the tray render the mirrored shape — the same
+    // geometry [play] resolves for the mode.
     val selectedShape: Shape? =
         if (selectedSlot != NO_SELECTION) {
-            gameState.deal.tray.pieces.getOrNull(selectedSlot)?.let { ShapeCatalog.byId(it) }
+            gameState.deal.tray.pieces.getOrNull(selectedSlot)?.let {
+                val shape = ShapeCatalog.byId(it)
+                if (gameState.mode == GameMode.DAILY) shape.mirrored() else shape
+            }
         } else {
             null
         }
@@ -371,11 +386,24 @@ fun GameScreen(
         gameState.campaign?.let { campaign ->
             // The campaign HUD (T16, point 1): pending lines and gems
             // of the goals plus the remaining batches, straight from
-            // the engine state.
+            // the engine state. The daily session (T19) carries the
+            // same finite batches and goals, so the goals counter is
+            // the same HUD.
             Spacer(Modifier.height(SECTION_GAP_DP.dp))
             CampaignHud(
                 campaign = campaign,
                 modifier = Modifier.fillMaxWidth().testTag("campaign_hud"),
+            )
+        }
+        if (gameState.mode == GameMode.DAILY) {
+            // The daily identity (T19): the start date the session
+            // respects even across midnight and the mirror indicator.
+            // The geometry itself is never shown as data: the board and
+            // the tray already render the mirrored variant.
+            Spacer(Modifier.height(SECTION_GAP_DP.dp))
+            DailyInfoBar(
+                challengeDate = gameState.challengeDate,
+                modifier = Modifier.fillMaxWidth().testTag("daily_info"),
             )
         }
         Spacer(Modifier.height(SECTION_GAP_DP.dp))
@@ -465,6 +493,27 @@ fun GameScreen(
                         Text(text = stringResource(R.string.back_to_map))
                     }
                 }
+            } else if (gameState.mode == GameMode.DAILY) {
+                // The daily defeat (T19): the challenge does not record
+                // anything nor unlocks anything; the retry restores the
+                // same day with its start date.
+                Spacer(Modifier.height(SECTION_GAP_DP.dp))
+                Text(
+                    text = stringResource(R.string.daily_defeat_message),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("daily_lost"),
+                )
+                Text(
+                    text = stringResource(R.string.final_score, gameState.points),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.testTag("final_score"),
+                )
+                Button(
+                    onClick = onRestart,
+                    modifier = Modifier.testTag("retry_level"),
+                ) {
+                    Text(text = stringResource(R.string.retry_level))
+                }
             } else {
                 // The Free terminal panel (T09) plus the Free record
                 // of T18 (AC-6): result, record and «Another game».
@@ -490,6 +539,29 @@ fun GameScreen(
                 ) {
                     Text(text = stringResource(R.string.another_game))
                 }
+            }
+        }
+        if (gameState.phase == GamePhase.WON && gameState.mode == GameMode.DAILY) {
+            // The daily victory (T19): the challenge records nothing and
+            // unlocks nothing (docs/RULES.md: «The challenge does not
+            // unlock levels»); the retry restores the same day with its
+            // start date. The calendar stamp is T20, out of scope here.
+            Spacer(Modifier.height(SECTION_GAP_DP.dp))
+            Text(
+                text = stringResource(R.string.daily_victory_message),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.testTag("daily_won"),
+            )
+            Text(
+                text = stringResource(R.string.final_score, gameState.points),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.testTag("final_score"),
+            )
+            Button(
+                onClick = onRestart,
+                modifier = Modifier.testTag("retry_level"),
+            ) {
+                Text(text = stringResource(R.string.retry_level))
             }
         }
         if (gameState.phase == GamePhase.WON && gameState.mode == GameMode.CAMPAIGN) {
@@ -568,6 +640,30 @@ private fun CampaignHud(campaign: CampaignProgress, modifier: Modifier) {
         Text(
             text = stringResource(R.string.campaign_hud_batches, batchesLeft),
             style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/**
+ * The daily identity bar (docs/tasks/T19.md): the start date the
+ * session respects even across midnight (docs/RULES.md: «If the day
+ * changes during a game the start date is respected») and the mirror
+ * indicator of the board. The date travels in [GameState.challengeDate]
+ * — the UI never reads a clock — and the geometry is never shown as
+ * data: the board and the tray already render the mirrored variant.
+ */
+@Composable
+private fun DailyInfoBar(challengeDate: java.time.LocalDate?, modifier: Modifier) {
+    Column(modifier) {
+        Text(
+            text = stringResource(R.string.daily_date_label, challengeDate?.toString() ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("daily_date"),
+        )
+        Text(
+            text = stringResource(R.string.daily_mirror_indicator),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("daily_mirror"),
         )
     }
 }
@@ -857,6 +953,16 @@ private fun TrayRow(
     ) {
         repeat(TRAY_SIZE) { slot ->
             val piece = gameState.deal.tray.pieces[slot]
+            // The tray renders the placement geometry of the mode
+            // (T19): the Daily challenge mirrors each piece within its
+            // box — the same geometry [play] resolves for the mode —
+            // so the preview matches what the board accepts. The piece
+            // label keeps the catalog name: the mirror preserves the
+            // identity and the code of the original shape.
+            val shape = piece?.let {
+                val catalog = ShapeCatalog.byId(it)
+                if (gameState.mode == GameMode.DAILY) catalog.mirrored() else catalog
+            }
             val slotLabel = stringResource(
                 when (slot) {
                     0 -> R.string.slot_a
@@ -878,7 +984,7 @@ private fun TrayRow(
                 pieceLabel,
             )
             TraySlot(
-                piece = piece,
+                shape = shape,
                 selected = slot == selectedSlot,
                 contentDescription = slotDescription,
                 onTap = { onSlotTap(slot) },
@@ -890,7 +996,7 @@ private fun TrayRow(
 
 @Composable
 private fun TraySlot(
-    piece: PieceId?,
+    shape: Shape?,
     selected: Boolean,
     contentDescription: String,
     onTap: () -> Unit,
@@ -911,8 +1017,8 @@ private fun TraySlot(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        if (piece != null) {
-            PiecePreview(shape = ShapeCatalog.byId(piece))
+        if (shape != null) {
+            PiecePreview(shape = shape)
         }
     }
 }

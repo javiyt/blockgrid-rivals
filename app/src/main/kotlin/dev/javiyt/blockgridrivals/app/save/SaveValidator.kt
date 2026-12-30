@@ -11,6 +11,7 @@ import dev.javiyt.blockgridrivals.engine.GameState
 import dev.javiyt.blockgridrivals.engine.PieceId
 import dev.javiyt.blockgridrivals.engine.TRAY_SIZE
 import dev.javiyt.blockgridrivals.engine.hasMove
+import java.time.LocalDate
 
 /**
  * Result of [SaveValidator.validate].
@@ -31,13 +32,15 @@ sealed class SaveValidation {
  * reconstructed engine states and the unlock list. Schema v2
  * (docs/tasks/T18.md) carries one state per game mode: [freeState] and
  * [campaignState] are `null` when that slot is absent, so one mode never
- * depends on the other. The engine objects exist only here, after every
- * range check (docs/tasks/T17.md).
+ * depends on the other. Schema v3 (docs/tasks/T19.md) adds [dailyState]
+ * for the daily challenge slot. The engine objects exist only here, after
+ * every range check (docs/tasks/T17.md).
  */
 data class ValidatedSave(
     val document: SaveDocument,
     val freeState: GameState?,
     val campaignState: GameState?,
+    val dailyState: GameState?,
     val unlocks: List<LevelProgress>,
 )
 
@@ -55,13 +58,16 @@ data class ValidatedSave(
  * - non-negative counters (turn, points, streak, record, revision, goals,
  *   lines, gems);
  * - one slot per mode: the free slot carries a Free session, the campaign
- *   slot carries a Campaign session (docs/tasks/T18.md);
+ *   slot carries a Campaign session and the daily slot carries a Daily
+ *   session (docs/tasks/T18.md, docs/tasks/T19.md);
  * - phase/end-reason coherence with the goals and with the mode;
  * - the batch-end invariant (an empty tray loads the next batch, and the
  *   exhausted-batches defeat is the only non-winning empty-tray state);
  * - `hasMove` coherence with the phase (a playing session always has a
  *   move; a lost session has none left);
- * - gems are occupied cells (docs/RULES.md: «A gem is an occupied block»).
+ * - gems are occupied cells (docs/RULES.md: «A gem is an occupied block»);
+ * - the daily slot carries an ISO-8601 challenge date and the mirror
+ *   indicator (docs/tasks/T19.md).
  */
 object SaveValidator {
 
@@ -101,10 +107,14 @@ object SaveValidator {
         if (campaignSlot != null && campaignSlot.mode != GameMode.CAMPAIGN) {
             return corrupted("the campaign slot carries a ${campaignSlot.mode.name} session")
         }
+        val dailySlot = document.dailySession
+        if (dailySlot != null && dailySlot.mode != GameMode.DAILY) {
+            return corrupted("the daily slot carries a ${dailySlot.mode.name} session")
+        }
 
         // Each present slot is validated and reconstructed independently:
-        // one damaged slot never hides the other, and a document without a
-        // slot is valid (the mode was never played or was discarded).
+        // one damaged slot never hides the others, and a document without
+        // a slot is valid (the mode was never played or was discarded).
         val freeState = free?.let { slot ->
             try {
                 validateSession(slot, "free")
@@ -115,6 +125,13 @@ object SaveValidator {
         val campaignState = campaignSlot?.let { slot ->
             try {
                 validateSession(slot, "campaign")
+            } catch (invalid: SlotInvalid) {
+                return corrupted(invalid.reason)
+            }
+        }
+        val dailyState = dailySlot?.let { slot ->
+            try {
+                validateSession(slot, "daily")
             } catch (invalid: SlotInvalid) {
                 return corrupted(invalid.reason)
             }
@@ -149,6 +166,7 @@ object SaveValidator {
                 document = document,
                 freeState = freeState,
                 campaignState = campaignState,
+                dailyState = dailyState,
                 unlocks = document.unlocks.map { LevelProgress(it.levelId, it.completed, it.bestScore) },
             ),
         )
@@ -159,10 +177,10 @@ object SaveValidator {
 
     /**
      * Validates one session slot and reconstructs its engine state.
-     * [slotName] labels the error messages ("free" or "campaign"). The
-     * slot/mode consistency is checked by the caller; here the session
-     * mode drives the campaign-coherence rules. Raises [SlotInvalid] with
-     * the first broken invariant.
+     * [slotName] labels the error messages ("free", "campaign" or
+     * "daily"). The slot/mode consistency is checked by the caller; here
+     * the session mode drives the campaign-coherence and daily rules.
+     * Raises [SlotInvalid] with the first broken invariant.
      */
     private fun validateSession(session: SavedSession, slotName: String): GameState {
         // 1. Structural shape. validate() may receive hand-built documents
@@ -204,8 +222,35 @@ object SaveValidator {
         if (session.mode == GameMode.FREE && session.campaign != null) {
             throw SlotInvalid("$slotName: a Free session carries campaign progress")
         }
-        if (session.mode == GameMode.CAMPAIGN && session.campaign == null) {
-            throw SlotInvalid("$slotName: a Campaign session has no campaign progress")
+        if ((session.mode == GameMode.CAMPAIGN || session.mode == GameMode.DAILY) &&
+            session.campaign == null
+        ) {
+            throw SlotInvalid("$slotName: a ${session.mode.name} session has no campaign progress")
+        }
+
+        // 4b. Daily keys (schema v3, T19): the challenge date and the
+        // mirror indicator belong to the Daily session only, and a Daily
+        // session must carry both — the date is what the session
+        // respects across midnight, and the mirror documents the geometry
+        // the engine derives from the mode.
+        if (session.mode == GameMode.DAILY) {
+            val date = session.challengeDate
+            if (date == null) {
+                throw SlotInvalid("$slotName: a Daily session has no challenge date")
+            }
+            runCatching { LocalDate.parse(date) }.getOrElse {
+                throw SlotInvalid("$slotName: challenge date '$date' is not an ISO-8601 date")
+            }
+            if (!session.mirrored) {
+                throw SlotInvalid("$slotName: a Daily session is not marked as mirrored")
+            }
+        } else {
+            if (session.challengeDate != null) {
+                throw SlotInvalid("$slotName: a ${session.mode.name} session carries a challenge date")
+            }
+            if (session.mirrored) {
+                throw SlotInvalid("$slotName: a ${session.mode.name} session is marked as mirrored")
+            }
         }
 
         // 5. Campaign data.
@@ -266,8 +311,8 @@ object SaveValidator {
             }
 
             GamePhase.WON -> {
-                if (session.mode != GameMode.CAMPAIGN) {
-                    throw SlotInvalid("$slotName: only a Campaign session can be won")
+                if (session.mode != GameMode.CAMPAIGN && session.mode != GameMode.DAILY) {
+                    throw SlotInvalid("$slotName: only a Campaign or Daily session can be won")
                 }
                 if (session.endReason != EndReason.VICTORY) {
                     throw SlotInvalid("$slotName: a won session ends with VICTORY")
@@ -289,12 +334,15 @@ object SaveValidator {
                         }
                     }
 
-                    GameMode.CAMPAIGN -> {
+                    // Daily shares the finite-batch mechanics of Campaign
+                    // (docs/RULES.md, T19): the same two defeat reasons.
+                    GameMode.CAMPAIGN, GameMode.DAILY -> {
                         if (session.endReason != EndReason.OUT_OF_BATCHES &&
                             session.endReason != EndReason.BLOCKED
                         ) {
                             throw SlotInvalid(
-                                "$slotName: a Campaign defeat ends with OUT_OF_BATCHES or BLOCKED",
+                                "$slotName: a ${session.mode.name} defeat ends with " +
+                                    "OUT_OF_BATCHES or BLOCKED",
                             )
                         }
                     }

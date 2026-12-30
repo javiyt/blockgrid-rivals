@@ -22,12 +22,19 @@ import dev.javiyt.blockgridrivals.app.save.SaveState
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.Board
 import dev.javiyt.blockgridrivals.engine.Cell
+import dev.javiyt.blockgridrivals.engine.GameMode
 import dev.javiyt.blockgridrivals.engine.GamePhase
 import dev.javiyt.blockgridrivals.engine.PlayAction
+import dev.javiyt.blockgridrivals.engine.PieceId
 import dev.javiyt.blockgridrivals.engine.PlayResult
+import dev.javiyt.blockgridrivals.engine.ShapeCatalog
+import dev.javiyt.blockgridrivals.engine.campaign.Campaign
+import dev.javiyt.blockgridrivals.engine.campaign.CampaignLevel
+import dev.javiyt.blockgridrivals.engine.newDailyGame
 import dev.javiyt.blockgridrivals.engine.newGame
 import dev.javiyt.blockgridrivals.engine.play
 import java.io.IOException
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -475,6 +482,41 @@ class GameScreenTest {
         assertEquals(1L, store.savedDocuments[0].revision)
     }
 
+    @Test
+    fun dailySessionShowsTheDateTheMirrorIndicatorAndTheGoalsCounter() {
+        // T19: the daily session renders its identity — the start date
+        // (data, never a clock reading) and the mirror indicator — and
+        // the goals counter of the level of the day (the finite
+        // batches). The geometry itself is never shown as data: the
+        // board and the tray render the mirrored variant derived from
+        // the mode by the engine.
+        val viewModel = GameViewModel(FixedSeedSource(0L)) { _ ->
+            newDailyGame(dailyCampaign(), dailyCampaignVersion(), dailyDate())
+        }
+        composeTestRule.setContent {
+            MaterialTheme { GameRoot(viewModel) }
+        }
+
+        composeTestRule.onNodeWithTag("points_header").assertIsDisplayed()
+        // The goals counter (campaign HUD) of the level of the day.
+        composeTestRule.onNodeWithTag("campaign_hud").assertIsDisplayed()
+        // The daily identity bar: the challenge date and the mirror
+        // indicator, stable test tags (T19).
+        composeTestRule.onNodeWithTag("daily_info").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("daily_date").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Challenge: ${dailyDate()}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("daily_mirror").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mirrored board").assertIsDisplayed()
+
+        // The session is a daily one: mode, date and mirrored board
+        // (the L01 top row mirrored to columns 2–7).
+        val state = viewModel.state.value
+        assertEquals(GameMode.DAILY, state.mode)
+        assertEquals(dailyDate(), state.challengeDate)
+        assertTrue("the mirrored top row must occupy column 7", state.board.contains(Cell(0, 7)))
+        assertFalse("the mirrored top row must leave column 0 free", state.board.contains(Cell(0, 0)))
+    }
+
     // region Assertion helpers (tag + content description, no colors).
 
     /** The slot [slot] must carry the selection marker. */
@@ -664,3 +706,36 @@ private class FlakySaveStore : GameSaveStore {
 
     override suspend fun load(): LoadResult = LoadResult.Absent
 }
+/**
+ * Daily fixtures of T19 (docs/tasks/T19.md): a single-level catalog of
+ * the same shape as the real campaign and a fixed date, so the daily
+ * session is reproducible data and the UI assertions do not depend on
+ * the device clock.
+ */
+private fun dailyCampaignVersion(): Int = 1
+
+private fun dailyDate(): LocalDate = LocalDate.of(2025, 6, 17)
+
+private fun dailyCampaign(): Campaign = Campaign(
+    version = dailyCampaignVersion(),
+    shapes = ShapeCatalog.shapes.map { it.code },
+    levels = listOf(
+        CampaignLevel(
+            id = "L01",
+            chapter = 1,
+            board = listOf(
+                "XXXXXX..",
+                "........",
+                "........",
+                "........",
+                "........",
+                "........",
+                "........",
+                "........",
+            ),
+            trays = listOf(listOf(PieceId(0), PieceId(1), PieceId(2))),
+            goalLines = 1,
+            goalGems = 0,
+        ),
+    ),
+)
