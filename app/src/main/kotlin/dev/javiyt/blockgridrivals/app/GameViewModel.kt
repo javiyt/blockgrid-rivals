@@ -2,6 +2,7 @@ package dev.javiyt.blockgridrivals.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import dev.javiyt.blockgridrivals.app.save.GameSaveStore
 import dev.javiyt.blockgridrivals.engine.Anchor
 import dev.javiyt.blockgridrivals.engine.EndReason
 import dev.javiyt.blockgridrivals.engine.GameMode
@@ -74,6 +75,13 @@ class GameViewModel(
     private val seedSource: SeedSource,
     /** Adventure progress (T15, point 3); `null` leaves the campaign unguarded. */
     val progressStore: CampaignProgressStore? = null,
+    /**
+     * Versioned save store (docs/tasks/T17.md). T17 only injects the
+     * single instance; the save triggers and the save/load transactions
+     * belong to T18. `null` disables saving without changing any
+     * behaviour, so the existing call sites keep compiling.
+     */
+    private val saveStore: GameSaveStore? = null,
     private val newCampaignSession: (CampaignLevel, Int) -> GameState = ::newCampaignGame,
     private val newSession: (Long) -> GameState = ::newGame,
 ) : ViewModel() {
@@ -203,6 +211,7 @@ class GameViewModel(
     class Factory(
         private val seedSource: SeedSource,
         private val progressStore: CampaignProgressStore? = null,
+        private val saveStore: GameSaveStore? = null,
     ) : ViewModelProvider.Factory {
 
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -211,7 +220,7 @@ class GameViewModel(
             }
 
             @Suppress("UNCHECKED_CAST")
-            return GameViewModel(seedSource, progressStore) as T
+            return GameViewModel(seedSource, progressStore, saveStore = saveStore) as T
         }
     }
 }

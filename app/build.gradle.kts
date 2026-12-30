@@ -67,6 +67,11 @@ dependencies {
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
+
+    // T17 (docs/tasks/T17.md): private persistence for the versioned save
+    // document. Deliberately an :app dependency only; :engine stays pure
+    // (AC-3, docs/ARCHITECTURE.md).
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     // rememberSaveable for the transient view selection (T08).
