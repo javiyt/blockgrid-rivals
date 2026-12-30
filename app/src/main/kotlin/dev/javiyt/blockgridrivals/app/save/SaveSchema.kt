@@ -25,11 +25,19 @@ package dev.javiyt.blockgridrivals.app.save
  * downgraded: it loads as [LoadResult.FutureVersion] and blocks
  * overwrites. A [RULES_VERSION] mismatch is never migrated (content
  * changes can invalidate batches and goals) and stays damaged.
+ *
+ * Schema v2 (docs/tasks/T18.md) replaces the single `session` with one
+ * slot per game mode ([SLOT_PREFIX_FREE], [SLOT_PREFIX_CAMPAIGN]) so a
+ * Free and a Campaign session coexist without destroying each other, and
+ * adds [KEY_REVISION], the monotonic write counter the serialized save
+ * writer uses to drop stale documents. A v1 document migrates on read:
+ * its single session becomes the slot matching its mode and the revision
+ * starts at zero.
  */
 object SaveSchema {
 
     /** Version of the save format understood by this reader and writer. */
-    const val SUPPORTED_SCHEMA_VERSION: Int = 1
+    const val SUPPORTED_SCHEMA_VERSION: Int = 2
 
     /**
      * Version of the game rules this writer emits; currently the single
@@ -55,6 +63,23 @@ object SaveSchema {
 
     /** Name of the single known preference: the sound toggle (T17). */
     const val PREF_SOUND: String = "sound"
+
+    // -- Slots and revisions (schema v2, T18) ------------------------------
+
+    /** Prefix of the keys carrying the saved Free session slot. */
+    const val SLOT_PREFIX_FREE: String = "free."
+
+    /** Prefix of the keys carrying the saved Campaign session slot. */
+    const val SLOT_PREFIX_CAMPAIGN: String = "campaign."
+
+    /**
+     * Monotonic write counter (docs/tasks/T18.md): every persisted
+     * document carries the revision it was written with, and a writer
+     * drops any document whose revision is not newer than the last one
+     * written, so an out-of-order or retried write can never regress the
+     * file. Negative values are invalid.
+     */
+    const val KEY_REVISION: String = "revision"
 
     /** Preferences this format knows how to carry; anything else is damaged. */
     val PREFERENCE_KEYS: Set<String> = setOf(PREF_SOUND)
@@ -85,10 +110,8 @@ object SaveSchema {
     const val KEY_UNLOCKS: String = "unlocks"
     const val KEY_RECORD: String = "record"
 
-    /** Every non-preference payload key; used by the strict parser. */
-    val PAYLOAD_KEYS: Set<String> = setOf(
-        KEY_SCHEMA_VERSION,
-        KEY_RULES_VERSION,
+    /** Keys every session slot carries (T17 session keys). */
+    val SESSION_KEYS: Set<String> = setOf(
         KEY_MODE,
         KEY_PHASE,
         KEY_END_REASON,
@@ -99,20 +122,9 @@ object SaveSchema {
         KEY_SEED,
         KEY_DEAL_STATE,
         KEY_TRAY,
-        KEY_LEVEL_ID,
-        KEY_CONTENT_VERSION,
-        KEY_TRAYS,
-        KEY_GOAL_LINES,
-        KEY_GOAL_GEMS,
-        KEY_BATCH_INDEX,
-        KEY_LINES,
-        KEY_GEMS,
-        KEY_REMAINING_GEMS,
-        KEY_UNLOCKS,
-        KEY_RECORD,
     )
 
-    /** Keys that only appear in a CAMPAIGN document. */
+    /** Keys that only appear in a CAMPAIGN session slot. */
     val CAMPAIGN_KEYS: Set<String> = setOf(
         KEY_LEVEL_ID,
         KEY_CONTENT_VERSION,
@@ -125,9 +137,59 @@ object SaveSchema {
         KEY_REMAINING_GEMS,
     )
 
+    /** Keys shared by the whole document, outside any slot. */
+    val SHARED_KEYS: Set<String> = setOf(
+        KEY_SCHEMA_VERSION,
+        KEY_RULES_VERSION,
+        KEY_REVISION,
+        KEY_UNLOCKS,
+        KEY_RECORD,
+    )
+
+    /** Slot keys of a v2 document: session keys plus campaign keys. */
+    val SLOT_KEYS: Set<String> = SESSION_KEYS + CAMPAIGN_KEYS
+
+    /** Flat v1 session keys (schema v1 carried one unsuffixed session). */
+    val LEGACY_SESSION_KEYS: Set<String> = SLOT_KEYS
+
+    /**
+     * Every non-preference payload key of the current (v2) format; used
+     * by the strict parser. The flat session keys of v1 are deliberately
+     * absent: they are only recognized while migrating a v1 document.
+     */
+    val PAYLOAD_KEYS: Set<String> = SHARED_KEYS +
+        SLOT_KEYS.map { SLOT_PREFIX_FREE + it } +
+        SLOT_KEYS.map { SLOT_PREFIX_CAMPAIGN + it }
+
+    /**
+     * Every key any known format version may carry: the v2 payload keys
+     * plus the flat v1 session keys. Used by the scanner to reject
+     * unknown keys before either parser runs.
+     */
+    val KNOWN_KEYS: Set<String> = PAYLOAD_KEYS + LEGACY_SESSION_KEYS
+
     init {
-        // The campaign keys are a subset of the payload keys; keep the
+        // The campaign keys are a subset of the slot keys; keep the
         // invariant explicit so a typo cannot slip through silently.
-        require(PAYLOAD_KEYS.containsAll(CAMPAIGN_KEYS))
+        require(SLOT_KEYS.containsAll(CAMPAIGN_KEYS))
+        require(PAYLOAD_KEYS.intersect(LEGACY_SESSION_KEYS).isEmpty()) {
+            "v2 payload keys must not collide with flat v1 session keys"
+        }
+    }
+
+    /** Key of [key] inside the Free slot. */
+    fun freeKey(key: String): String = SLOT_PREFIX_FREE + key
+
+    /** Key of [key] inside the Campaign slot. */
+    fun campaignKey(key: String): String = SLOT_PREFIX_CAMPAIGN + key
+
+    /**
+     * Strips a slot prefix from [key]; returns `null` when [key] belongs
+     * to no slot (a shared or preference key).
+     */
+    fun slotKeyOf(key: String): String? = when {
+        key.startsWith(SLOT_PREFIX_FREE) -> key.removePrefix(SLOT_PREFIX_FREE)
+        key.startsWith(SLOT_PREFIX_CAMPAIGN) -> key.removePrefix(SLOT_PREFIX_CAMPAIGN)
+        else -> null
     }
 }

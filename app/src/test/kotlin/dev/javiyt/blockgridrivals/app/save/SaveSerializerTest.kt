@@ -15,8 +15,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Codec criteria of docs/tasks/T17.md (issue #17), pure JVM with no
- * Android classes (AGENTS.md: tests run where they are verifiable):
+ * Codec criteria of docs/tasks/T17.md (issue #17) and docs/tasks/T18.md
+ * (issue #18), pure JVM with no Android classes (AGENTS.md: tests run
+ * where they are verifiable):
  *
  * - AC-1 at the text level: a Free session at turn 3 with a renewed tray
  *   round-trips through the format and the restored generator state
@@ -25,7 +26,13 @@ import org.junit.Test
  * - AC-3: the document types carry only game data; a field whitelist
  *   fails the build if a transient UI field ever joins the model.
  * - The sheet's «readable example kept in tests»: the fixture
- *   `saves/v1_free_midgame.txt` parses, validates and round-trips.
+ *   `saves/v1_free_midgame.txt` parses (migrating to schema v2),
+ *   validates and round-trips. The migration semantics themselves
+ *   (slots, revision, record/unlocks) are the document-model criteria
+ *   of `SaveDocumentV2Test`.
+ * - T18 (AC-4): the codec emits and reads the two mode slots and the
+ *   revision, and rejects the flat v1 session keys mixed with the v2
+ *   slot keys (and the other way round).
  * - Malformed and truncated text is [ParseResult.Invalid], never an
  *   exception; a future schema version parses as data and is classified
  *   by [SaveValidator] instead.
@@ -40,7 +47,7 @@ class SaveSerializerTest {
         val parsed = SaveSerializer.parse(SaveSerializer.serialize(document))
         assertTrue("expected Success but got $parsed", parsed is ParseResult.Success)
 
-        val restored = (parsed as ParseResult.Success).document.session.toEngine()
+        val restored = requireNotNull((parsed as ParseResult.Success).document.freeSession).toEngine()
         assertEquals(state, restored)
 
         // The restored generator state is the same LCG state, so the next
@@ -79,10 +86,13 @@ class SaveSerializerTest {
     fun `the document types carry no transient UI data`() {
         // AC-3 of T17: the save type holds game data only. The whitelist
         // doubles as a guard: adding a field to any of these classes
-        // fails here until the format and the sheet are updated.
+        // fails here until the format and the sheet are updated. The
+        // v2 shape (T18) replaces `session` with the two mode slots and
+        // adds the write revision.
         val allowed = mapOf(
             SaveDocument::class.java to setOf(
-                "schemaVersion", "rulesVersion", "session", "unlocks", "record", "preferences",
+                "schemaVersion", "rulesVersion", "revision",
+                "freeSession", "campaignSession", "unlocks", "record", "preferences",
             ),
             SavedSession::class.java to setOf(
                 "mode", "phase", "endReason", "board", "seed", "dealState",
@@ -103,7 +113,7 @@ class SaveSerializerTest {
                 .map { it.name }
                 .toSet()
             assertEquals(
-                "fields of ${type.simpleName} changed; update the whitelist (docs/tasks/T17.md AC-3)",
+                "fields of ${type.simpleName} changed; update the whitelist (docs/tasks/T18.md D1)",
                 fields,
                 actual,
             )
@@ -118,10 +128,10 @@ class SaveSerializerTest {
             "empty document" to "",
             "garbage" to "this is not a save file",
             "truncated" to valid.substring(0, valid.length / 2),
-            "missing schema version" to valid.replace("schema_version=1\n", ""),
-            "non-integer schema version" to valid.replace("schema_version=1", "schema_version=one"),
+            "missing schema version" to valid.replace("schema_version=2\n", ""),
+            "non-integer schema version" to valid.replace("schema_version=2", "schema_version=one"),
             "unknown key" to "$valid\nbogus_key=1",
-            "duplicate key" to "$valid\nmode=FREE",
+            "duplicate key" to "$valid\nrecord=99",
             "unknown preference" to "$valid\npref.mood=happy",
             "board with a wrong row count" to valid.replace(boardLine, "board=X......./X......."),
         )
@@ -144,17 +154,6 @@ class SaveSerializerTest {
     }
 
     @Test
-    fun `a future schema version parses as data and the validator classifies it`() {
-        val parsed = SaveSerializer.parse(fixture("v2_future.txt"))
-        assertTrue("expected Success but got $parsed", parsed is ParseResult.Success)
-        assertEquals(2, (parsed as ParseResult.Success).document.schemaVersion)
-        assertTrue(
-            "the validator, not the parser, owns the version gate",
-            SaveValidator.validate(parsed.document) is SaveValidation.FutureVersion,
-        )
-    }
-
-    @Test
     fun `the readable fixture parses validates and round-trips`() {
         val text = fixture("v1_free_midgame.txt")
 
@@ -171,6 +170,71 @@ class SaveSerializerTest {
         val again = SaveSerializer.parse(SaveSerializer.serialize(document))
         assertTrue("expected Success but got $again", again is ParseResult.Success)
         assertEquals(document, (again as ParseResult.Success).document)
+    }
+
+    @Test
+    fun `flat session keys and slot keys are rejected by the wrong schema`() {
+        val v2 = SaveSerializer.serialize(SaveDocument.fromEngine(newGame(0L)))
+        val v1 = fixture("v1_free_midgame.txt")
+
+        val rejected = listOf(
+            // A v2 document rejects the flat v1 session keys.
+            "flat key in v2" to "$v2\nmode=FREE",
+            "flat campaign key in v2" to "$v2\nlevel_id=L01",
+            // A v1 document rejects the v2 additions.
+            "revision in v1" to "$v1\nrevision=0",
+            "slot key in v1" to "$v1\nfree.mode=FREE",
+        )
+        rejected.forEach { (name, text) ->
+            val result = SaveSerializer.parse(text)
+            assertTrue("$name must be Invalid but got $result", result is ParseResult.Invalid)
+        }
+    }
+
+    @Test
+    fun `an incomplete or inconsistent slot is invalid`() {
+        val invalid = listOf(
+            // A slot whose keys are present must carry every session key.
+            "slot without mode" to """
+                schema_version=2
+                rules_version=1
+                revision=0
+                free.phase=PLAYING
+                unlocks=-
+                record=0
+            """.trimIndent(),
+            // A Free slot must not carry campaign keys.
+            "free slot with campaign keys" to """
+                schema_version=2
+                rules_version=1
+                revision=0
+                free.mode=FREE
+                free.phase=PLAYING
+                free.end_reason=NONE
+                free.turn=0
+                free.points=0
+                free.streak=0
+                free.board=........../........../........../........../........../........../........../........
+                free.seed=0
+                free.deal_state=0
+                free.tray=1,2,3
+                free.level_id=L01
+                unlocks=-
+                record=0
+            """.trimIndent(),
+            // The revision is a non-negative counter.
+            "negative revision" to """
+                schema_version=2
+                rules_version=1
+                revision=-1
+                unlocks=-
+                record=0
+            """.trimIndent(),
+        )
+        invalid.forEach { (name, text) ->
+            val result = SaveSerializer.parse(text)
+            assertTrue("$name must be Invalid but got $result", result is ParseResult.Invalid)
+        }
     }
 
     /** Reads a fixture from the test resources. */

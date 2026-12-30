@@ -408,11 +408,13 @@ class CampaignJourneyScreenTest {
     }
 
     @Test
-    fun backFromCampaignReturnsHomeAndReenteringIsCoherent() {
-        // Sheet point 3, «return from pause» (PAUSED belongs to T18):
-        // the system Back leaves the campaign session for Home and
-        // re-entering the level recreates a coherent session — fresh
-        // points, turn zero and the HUD of the level.
+    fun backFromCampaignPausesTheSessionAndReenteringResumesIt() {
+        // AC-7 (T18, D6): the system Back leaves the campaign session
+        // for Home — it pauses it, it does not discard it — and
+        // re-entering the same level resumes the paused session: the
+        // same points, the same turn and the same board, instead of
+        // recreating it. The map stays the explicit new-game path
+        // (choosing another level recreates).
         val campaign = realCampaign()
         val store = CampaignProgressStore(campaign.levels.map { level -> level.id })
         val viewModel = GameViewModel(SeedSource { 0L }, store)
@@ -423,18 +425,31 @@ class CampaignJourneyScreenTest {
         composeTestRule.onNodeWithTag("level_detail_play").performClick()
         composeTestRule.onNodeWithTag("campaign_hud").assertIsDisplayed()
 
+        // A safe move: pairH at (2, 0) — row 2 and columns 0-1 stay
+        // partial and row 0 (the goal of L01) is untouched, so the
+        // session stays playing (the defeat journey of this file uses
+        // the same first move).
+        composeTestRule.onNodeWithTag("tray_slot_0").performClick()
+        composeTestRule.onNodeWithTag("cell_2_0").performClick()
+        val paused = viewModel.state.value
+        assertEquals(GamePhase.PLAYING, paused.phase)
+        assertEquals(2L, paused.points)
+        assertEquals(1L, paused.turn)
+
         pressBack()
         composeTestRule.onNodeWithTag("home_free").assertIsDisplayed()
 
+        // Re-entering L01 resumes the paused session (AC-7).
         composeTestRule.onNodeWithTag("home_adventure").performClick()
         composeTestRule.onNodeWithTag("level_L01").performClick()
         composeTestRule.onNodeWithTag("level_detail_play").performClick()
         val reentered = viewModel.state.value
         assertEquals("L01", reentered.campaign?.levelId)
         assertEquals(GamePhase.PLAYING, reentered.phase)
-        assertEquals(0L, reentered.points)
-        assertEquals(0L, reentered.turn)
-        composeTestRule.onNodeWithText("Points: 0").assertIsDisplayed()
+        assertEquals(paused.points, reentered.points)
+        assertEquals(paused.turn, reentered.turn)
+        assertEquals(paused.board, reentered.board)
+        composeTestRule.onNodeWithText("Points: 2").assertIsDisplayed()
         composeTestRule.onNodeWithText("Lines pending: 1").assertIsDisplayed()
     }
 

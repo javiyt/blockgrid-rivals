@@ -7,8 +7,10 @@
 # is still playing with 9 points.
 #
 # This is the readable example required by docs/tasks/T17.md: it parses,
-# validates and round-trips through SaveSerializer unchanged. The board
-# is a single '/'-separated line, exactly as the serializer writes it.
+# validates and round-trips through SaveSerializer. Since docs/tasks/T18.md
+# the reader migrates schema v1 documents on read: this session becomes
+# the `free.` slot and the revision starts at zero. The board is a single
+# '/'-separated line, exactly as the serializer writes it.
 schema_version=1
 rules_version=1
 mode=FREE

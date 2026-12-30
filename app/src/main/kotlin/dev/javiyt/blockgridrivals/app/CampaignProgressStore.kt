@@ -141,4 +141,37 @@ class CampaignProgressStore(
         entries[levelId] = LevelProgress(levelId, completed = true, bestScore = bestScore)
         _progress.value = entries.toMap()
     }
+
+    /**
+     * Restores campaign progress from a save document (docs/tasks/T18.md,
+     * AC-4): the unlocked levels and the best scores recorded before the
+     * process died come back. The merge is a `max` over what the store
+     * already knows and idempotent under repetition: restoring the same
+     * document twice never lowers a score nor re-opens anything beyond
+     * the completion chain (docs/RULES.md «Included campaign»). Unknown
+     * level IDs are ignored, exactly like [recordVictory].
+     */
+    fun restore(completed: Set<String>, bestScores: Map<String, Long>) = synchronized(lock) {
+        completed.forEach { levelId ->
+            if (levelId !in knownLevels) return@forEach
+            val previous = entries[levelId]
+            entries[levelId] = LevelProgress(
+                levelId = levelId,
+                completed = true,
+                bestScore = maxOf(previous?.bestScore ?: 0L, bestScores[levelId] ?: 0L),
+            )
+        }
+        bestScores.forEach { (levelId, score) ->
+            if (levelId !in knownLevels || score <= 0L) return@forEach
+            val previous = entries[levelId]
+            if (previous == null || score > previous.bestScore) {
+                entries[levelId] = LevelProgress(
+                    levelId = levelId,
+                    completed = previous?.completed ?: false,
+                    bestScore = maxOf(previous?.bestScore ?: 0L, score),
+                )
+            }
+        }
+        _progress.value = entries.toMap()
+    }
 }
