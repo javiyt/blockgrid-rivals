@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive launcher foreground of BlockGrid Rivals (T21, issue #21).
+     Provenance: original artwork drawn for this task — two pieces of
+     different color that fit a 3x3 grid inside the adaptive safe zone
+     (the central 66x66 of 108): a turquoise L-piece (the piece color
+     #63D2BB of the palette) and an amber square (the gem color
+     #FFC465). The pieces echo the board and the pieces of the game.
+     Not copied from any other game; no external resources
+     (AGENTS.md: original resources only). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Turquoise L-piece: column 0 (rows 0-2) plus cell (row 2, col 1).
+         Grid cells are 22 dp inside the safe zone (21..87). -->
+    <path
+        android:fillColor="#63D2BB"
+        android:pathData="M21,21h22v66h-22z M43,65h22v22h-22z" />
+    <!-- Amber square: cells (0,1), (0,2), (1,1) and (1,2) — it fits the
+         same grid and touches the L-piece without overlapping it. -->
+    <path
+        android:fillColor="#FFC465"
+        android:pathData="M43,21h44v44h-44z" />
+</vector>

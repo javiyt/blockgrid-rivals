@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,12 +14,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -82,9 +86,6 @@ private data class BoardPreview(
     val valid: Boolean,
     val candidateCells: Set<Cell>,
 )
-
-/** Gap (dp) between the header, the board and the tray. */
-private const val SECTION_GAP_DP = 8
 
 /** Side (dp) of one tray slot. */
 private const val TRAY_SLOT_SIZE_DP = 72
@@ -326,6 +327,15 @@ private fun Int.toAnchorOrNull(): Anchor? =
  * reports it — the model records the stamp before the panel appears,
  * in the same save transaction as the victory, so the panel never
  * decides what is stamped (AC-1/AC-3).
+ *
+ * T21 (docs/tasks/T21.md) adds the visual identity: the theme of
+ * [BlockGridTheme] applied by the Activity, the cells distinguished by
+ * fill, hatch and outline instead of color alone (AC-3), the score with
+ * more weight than the record and the long numbers legible (point 2),
+ * and the landscape layout that moves the controls to the side of the
+ * board (point 3; docs/RULES.md «In landscape place the controls to the
+ * side»). The test tags and the semantics are identical in both
+ * layouts, so the instrumented tests never depend on the orientation.
  */
 @Composable
 fun GameScreen(
@@ -392,12 +402,125 @@ fun GameScreen(
             null
         }
 
-    Column(
+    // T21 (docs/tasks/T21.md, point 3): the layout adapts to the space
+    // available. Portrait keeps the T08 stack (header → board → tray);
+    // when the space is wider than tall (800×360 dp and similar) the
+    // board and the controls sit side by side (docs/RULES.md «In
+    // landscape place the controls to the side»). The test tags and the
+    // content descriptions are identical in both layouts. The board
+    // keeps the single geometry of [BoardGeometry] in both branches, so
+    // the touch mapping of the drag stays aligned (point 3).
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = BoardGeometry.EDGE_MARGIN_DP.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (sideBySideLayout(maxWidth.value, maxHeight.value)) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight().testTag("board_area"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BoxWithConstraints {
+                        BoardGrid(
+                            gameState = gameState,
+                            preview = preview,
+                            markedAnchor = previewAnchor,
+                            selectedShape = selectedShape,
+                            onCellTap = onCellTap,
+                            onDragAnchorChange = onDragAnchorChange,
+                            onDragRelease = onDragRelease,
+                            onDragAbort = onDragAbort,
+                            availableWidthDp = maxWidth.value,
+                            availableHeightDp = maxHeight.value,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(PANEL_GAP_DP.dp))
+                // The side panel holds the controls; it scrolls when the
+                // content exceeds the height (font scale 150%, long
+                // scores), so nothing overlaps (AC-2).
+                Column(
+                    modifier = Modifier
+                        .width(SIDE_PANEL_WIDTH_DP.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    GameHeaderSection(gameState = gameState)
+                    GameControlsSection(
+                        gameState = gameState,
+                        selectedSlot = selectedSlot,
+                        rejection = rejection,
+                        saveFailed = saveFailed,
+                        onSlotTap = onSlotTap,
+                        onRestart = onRestart,
+                        nextLevelId = nextLevelId,
+                        onBackToMap = onBackToMap,
+                        onNextLevel = onNextLevel,
+                        record = record,
+                        dailyStamped = dailyStamped,
+                        onRetrySave = onRetrySave,
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                GameHeaderSection(gameState = gameState)
+                Spacer(Modifier.height(SECTION_GAP_DP.dp))
+                BoxWithConstraints(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("board_area"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BoardGrid(
+                        gameState = gameState,
+                        preview = preview,
+                        markedAnchor = previewAnchor,
+                        selectedShape = selectedShape,
+                        onCellTap = onCellTap,
+                        onDragAnchorChange = onDragAnchorChange,
+                        onDragRelease = onDragRelease,
+                        onDragAbort = onDragAbort,
+                        availableWidthDp = maxWidth.value,
+                        availableHeightDp = maxHeight.value,
+                    )
+                }
+                GameControlsSection(
+                    gameState = gameState,
+                    selectedSlot = selectedSlot,
+                    rejection = rejection,
+                    saveFailed = saveFailed,
+                    onSlotTap = onSlotTap,
+                    onRestart = onRestart,
+                    nextLevelId = nextLevelId,
+                    onBackToMap = onBackToMap,
+                    onNextLevel = onNextLevel,
+                    record = record,
+                    dailyStamped = dailyStamped,
+                    onRetrySave = onRetrySave,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The header section (T21): points, turn, the campaign HUD (T16, point
+ * 1) and the daily identity bar (T19). The tags are the ones the
+ * instrumented tests observe (`points_header`, `campaign_hud`,
+ * `daily_info`); the section is identical in the portrait stack and in
+ * the landscape side panel. T21 gives the points the weight of the
+ * header (point 2): `headlineMedium` for the score, `bodyMedium` for
+ * the turn; long numbers wrap instead of truncating (AC-2).
+ */
+@Composable
+private fun GameHeaderSection(gameState: GameState, modifier: Modifier = Modifier) {
+    Column(modifier) {
         PointsHeader(
             gameState = gameState,
             modifier = Modifier.fillMaxWidth().testTag("points_header"),
@@ -425,24 +548,34 @@ fun GameScreen(
                 modifier = Modifier.fillMaxWidth().testTag("daily_info"),
             )
         }
-        Spacer(Modifier.height(SECTION_GAP_DP.dp))
-        BoxWithConstraints(
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag("board_area"),
-            contentAlignment = Alignment.Center,
-        ) {
-            BoardGrid(
-                gameState = gameState,
-                preview = preview,
-                markedAnchor = previewAnchor,
-                selectedShape = selectedShape,
-                onCellTap = onCellTap,
-                onDragAnchorChange = onDragAnchorChange,
-                onDragRelease = onDragRelease,
-                onDragAbort = onDragAbort,
-                availableWidthDp = maxWidth.value,
-                availableHeightDp = maxHeight.value,
-            )
-        }
+    }
+}
+
+/**
+ * The controls section (T21): tray, rejection, save banner and the end
+ * panels. It follows the board in the portrait stack and sits below
+ * the header in the landscape side panel; the tags and the semantics
+ * are identical, so the instrumented tests never depend on the
+ * orientation. The leading gap keeps the T08 separation between the
+ * board and the tray.
+ */
+@Composable
+private fun GameControlsSection(
+    gameState: GameState,
+    selectedSlot: Int,
+    rejection: PlayRejection?,
+    saveFailed: Boolean,
+    onSlotTap: (Int) -> Unit,
+    onRestart: () -> Unit,
+    nextLevelId: String?,
+    onBackToMap: () -> Unit,
+    onNextLevel: (String) -> Unit,
+    record: Long,
+    dailyStamped: Boolean,
+    onRetrySave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
         Spacer(Modifier.height(SECTION_GAP_DP.dp))
         TrayRow(
             gameState = gameState,
@@ -493,11 +626,7 @@ fun GameScreen(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("campaign_lost"),
                 )
-                Text(
-                    text = stringResource(R.string.final_score, gameState.points),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.testTag("final_score"),
-                )
+                FinalScore(gameState)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onRestart,
@@ -522,11 +651,7 @@ fun GameScreen(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("daily_lost"),
                 )
-                Text(
-                    text = stringResource(R.string.final_score, gameState.points),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.testTag("final_score"),
-                )
+                FinalScore(gameState)
                 Button(
                     onClick = onRestart,
                     modifier = Modifier.testTag("retry_level"),
@@ -542,11 +667,7 @@ fun GameScreen(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("game_over"),
                 )
-                Text(
-                    text = stringResource(R.string.final_score, gameState.points),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.testTag("final_score"),
-                )
+                FinalScore(gameState)
                 Text(
                     text = stringResource(R.string.record_label, record),
                     style = MaterialTheme.typography.bodyMedium,
@@ -586,11 +707,7 @@ fun GameScreen(
                     modifier = Modifier.testTag("daily_stamp"),
                 )
             }
-            Text(
-                text = stringResource(R.string.final_score, gameState.points),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.testTag("final_score"),
-            )
+            FinalScore(gameState)
             Button(
                 onClick = onRestart,
                 modifier = Modifier.testTag("retry_level"),
@@ -612,11 +729,7 @@ fun GameScreen(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("campaign_won"),
             )
-            Text(
-                text = stringResource(R.string.final_score, gameState.points),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.testTag("final_score"),
-            )
+            FinalScore(gameState)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onRestart,
@@ -647,6 +760,22 @@ fun GameScreen(
             }
         }
     }
+}
+
+/**
+ * The final score of an end panel (T21, point 2): it carries more
+ * weight than the record (`titleMedium` versus `bodyMedium`) and the
+ * text wraps instead of truncating, so an eight-digit score stays
+ * legible (AC-2). The tag is the one the instrumented tests observe
+ * (`final_score`).
+ */
+@Composable
+private fun FinalScore(gameState: GameState) {
+    Text(
+        text = stringResource(R.string.final_score, gameState.points),
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.testTag("final_score"),
+    )
 }
 
 /**
@@ -721,7 +850,9 @@ private fun PointsHeader(gameState: GameState, modifier: Modifier) {
     Column(modifier) {
         Text(
             text = stringResource(R.string.points_header, gameState.points),
-            style = MaterialTheme.typography.titleMedium,
+            // T21 (point 2): the score carries the weight of the
+            // header; a long number wraps instead of truncating (AC-2).
+            style = MaterialTheme.typography.headlineMedium,
         )
         Text(
             text = stringResource(R.string.turn_label, gameState.turn),
@@ -893,28 +1024,24 @@ private fun BoardGrid(
                     // its description, so the tests never depend on
                     // colors. A gem is occupied by construction (T13).
                     val isGem = gameState.campaign?.remainingGems?.contains(cell) == true
-                    // The error differs by shape and color (T10): an
-                    // invalid silhouette is outlined in the error color,
-                    // a valid one is filled; candidate lines use a third
-                    // fill so the three states stay distinguishable.
-                    // The gem of the campaign adds its own fill (T16).
-                    val color = when {
-                        inSilhouette && preview?.valid == true -> MaterialTheme.colorScheme.tertiary
-                        inSilhouette -> MaterialTheme.colorScheme.error
-                        inCandidateLine -> MaterialTheme.colorScheme.secondaryContainer
-                        isGem -> MaterialTheme.colorScheme.tertiaryContainer
-                        gameState.board.contains(cell) -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    val outline = if (inSilhouette && preview?.valid == false) {
-                        Modifier.border(
-                            2.dp,
-                            MaterialTheme.colorScheme.onError,
-                            RoundedCornerShape(2.dp),
-                        )
-                    } else {
-                        Modifier
-                    }
+                    // T21 (point 2): the visual state comes from the
+                    // pure [cellVisualState] and the render tells the
+                    // states apart by fill, hatch and outline — not by
+                    // color alone (AC-3: grayscale). The gem (cross
+                    // hatch) stays apart from the occupied cell
+                    // (diagonal hatch), and the invalid preview (cross
+                    // hatch + outline) from the valid one (solid fill +
+                    // outline). The semantics below are unchanged
+                    // (T09, T10, T16): the tests never depend on
+                    // colors.
+                    val visual = cellVisualState(
+                        isOccupied = gameState.board.contains(cell),
+                        isGem = isGem,
+                        inSilhouette = inSilhouette,
+                        previewValid = preview?.valid == true,
+                        inCandidateLine = inCandidateLine,
+                    )
+                    val outlineColor = cellOutlineColor(MaterialTheme.colorScheme, visual)
                     val occupancy = stringResource(
                         if (gameState.board.contains(cell)) {
                             R.string.cell_occupied
@@ -959,8 +1086,18 @@ private fun BoardGrid(
                     Box(
                         modifier = Modifier
                             .size(cellSize)
-                            .background(color = color, shape = RoundedCornerShape(2.dp))
-                            .then(outline)
+                            .background(
+                                color = cellFill(MaterialTheme.colorScheme, visual),
+                                shape = BlockGridShape.CELL,
+                            )
+                            .then(cellHatchModifier(visual, cellSize))
+                            .then(
+                                if (outlineColor != null) {
+                                    Modifier.border(2.dp, outlineColor, BlockGridShape.CELL)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onCellTap(row, column) }
                             .semantics { contentDescription = cellDescription }
                             .testTag("cell_${row}_${column}"),
@@ -1045,7 +1182,7 @@ private fun TraySlot(
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant
                 },
-                shape = RoundedCornerShape(8.dp),
+                shape = BlockGridShape.TRAY_SLOT,
             )
             .clickable(onClick = onTap)
             .semantics { this.contentDescription = contentDescription },
@@ -1084,9 +1221,59 @@ private fun PiecePreview(shape: Shape) {
 
 // region Previews (AC-4): empty board, a cross and a finished game.
 
+/**
+ * The hatch overlay of one cell (T21, point 2): ink stripes over the
+ * fill — diagonal for the occupied cell, cross-hatch for the gem and
+ * for the invalid preview. The pattern is the grayscale cue (AC-3): the
+ * turquoise and the amber of the palette measure only ~1.2:1 against
+ * each other, so states that share a fill family stay apart by shape.
+ * Pure decoration: the semantics of the cell never change.
+ */
+@Composable
+private fun cellHatchModifier(visual: CellVisual, cellSize: Dp): Modifier {
+    val pattern = patternFor(visual)
+    if (pattern == CellPattern.NONE) return Modifier
+    val sidePx = with(LocalDensity.current) { cellSize.toPx() }
+
+    fun stripeBrush(reverse: Boolean): Brush {
+        // Compose 1.6 expresses the gradient stops as pairs (the
+        // `ColorStop` type arrived in Compose 1.7, beyond this BOM).
+        // The stop is (offset, color) — offset first.
+        val stops = arrayOf(
+            0.00f to BlockGridPalette.INK,
+            0.10f to BlockGridPalette.INK,
+            0.10f to Color.Transparent,
+            0.50f to Color.Transparent,
+            0.50f to BlockGridPalette.INK,
+            0.60f to BlockGridPalette.INK,
+            0.60f to Color.Transparent,
+            1.00f to Color.Transparent,
+        )
+        // The engine also has an `Offset`; the geometry one is fully
+        // qualified to keep the imports unambiguous.
+        val start = if (reverse) {
+            androidx.compose.ui.geometry.Offset(0f, sidePx)
+        } else {
+            androidx.compose.ui.geometry.Offset.Zero
+        }
+        val end = if (reverse) {
+            androidx.compose.ui.geometry.Offset(sidePx, 0f)
+        } else {
+            androidx.compose.ui.geometry.Offset(sidePx, sidePx)
+        }
+        return Brush.linearGradient(colorStops = stops, start = start, end = end)
+    }
+
+    return if (pattern == CellPattern.CROSS) {
+        Modifier.background(stripeBrush(reverse = false)).background(stripeBrush(reverse = true))
+    } else {
+        Modifier.background(stripeBrush(reverse = false))
+    }
+}
+
 @Composable
 private fun PreviewSurface(gameState: GameState) {
-    MaterialTheme {
+    BlockGridTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             GameScreen(
                 gameState = gameState,
