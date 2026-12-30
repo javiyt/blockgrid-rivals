@@ -49,6 +49,12 @@ import dev.javiyt.blockgridrivals.R
  * explain a corrupt document — with the explicit reset that acknowledges
  * it —, a future version or an unreadable file. Every addition carries
  * a default, so the existing call sites and tests keep compiling.
+ *
+ * T20 (docs/tasks/T20.md) adds the Rewards entry: the stamp calendar
+ * and the mosaic gallery of the wins. The entry needs no catalog —
+ * the stamps are win data, not catalog data — so it stays available
+ * even when the catalog is broken (the gallery then explains the
+ * catalog error, like Adventure does here).
  */
 @Composable
 fun HomeScreen(
@@ -72,6 +78,8 @@ fun HomeScreen(
     canContinueDaily: Boolean = false,
     /** «Continue» resumes the saved daily session with its stored date (T19). */
     onContinueDaily: () -> Unit = {},
+    /** Opens the stamp calendar and the mosaic gallery (docs/tasks/T20.md). */
+    onRewards: () -> Unit = {},
     /** Why the saved game could not be offered; `null` when clean (AC-8). */
     saveIssue: SaveIssue? = null,
     /** The explicit reset of a corrupted save (AC-8). */
@@ -200,6 +208,17 @@ fun HomeScreen(
             modifier = Modifier.testTag("home_daily"),
         ) {
             Text(text = stringResource(R.string.home_daily))
+        }
+        Spacer(Modifier.height(12.dp))
+        // The rewards of the wins (T20): the stamp calendar and the
+        // mosaic gallery. The entry needs no catalog — the stamps are
+        // win data — so it stays available even when the catalog is
+        // broken; the gallery explains the catalog error there.
+        Button(
+            onClick = onRewards,
+            modifier = Modifier.testTag("home_rewards"),
+        ) {
+            Text(text = stringResource(R.string.home_rewards))
         }
     }
 

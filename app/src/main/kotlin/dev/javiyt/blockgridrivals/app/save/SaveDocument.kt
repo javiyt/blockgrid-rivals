@@ -38,6 +38,15 @@ import java.time.LocalDate
  * preserves the date and documents the mirror. A v2 document migrates
  * with an empty daily slot; a slot is `null` when that mode has never
  * been played (or was discarded).
+ *
+ * Schema v4 (docs/tasks/T20.md) adds [stamps]: the daily stamp
+ * calendar, one epoch day per won daily challenge (sorted ascending,
+ * deduplicated, bounded by [SaveSchema.MAX_STAMPS]). The stamp is the
+ * date of the victory event — the [SavedSession.challengeDate] of the
+ * daily session — never a clock reading, so a clock rewind cannot
+ * duplicate nor move a stamp (docs/RULES.md: «One stamp per date, with
+ * no penalty for missing a day»). A v3 document migrates with empty
+ * stamps.
  */
 data class SaveDocument(
     /** Format version of the document (docs/ARCHITECTURE.md). */
@@ -73,6 +82,14 @@ data class SaveDocument(
     /** Best Free score achieved so far; negative values are invalid. */
     val record: Long,
 
+    /**
+     * Daily stamp calendar (docs/tasks/T20.md, schema v4): epoch days
+     * of the won daily challenges, sorted ascending and deduplicated;
+     * empty when no daily challenge has been won yet. Bounded by
+     * [SaveSchema.MAX_STAMPS] (the validator rejects anything above).
+     */
+    val stamps: List<Long>,
+
     /** Known user preferences keyed by short name (e.g. `sound`). */
     val preferences: Map<String, String>,
 ) {
@@ -83,12 +100,13 @@ data class SaveDocument(
          * The versions come from [SaveSchema] and the revision starts at
          * zero; the state fills the slot matching its mode and leaves the
          * other slot empty. The caller only supplies the unlocks, the
-         * record and the preferences.
+         * record, the stamps and the preferences.
          */
         fun fromEngine(
             state: GameState,
             unlocks: List<LevelProgress> = emptyList(),
             record: Long = 0L,
+            stamps: List<Long> = emptyList(),
             preferences: Map<String, String> = emptyMap(),
         ): SaveDocument = SaveDocument(
             schemaVersion = SaveSchema.SUPPORTED_SCHEMA_VERSION,
@@ -99,6 +117,7 @@ data class SaveDocument(
             dailySession = if (state.mode == GameMode.DAILY) SavedSession.fromEngine(state) else null,
             unlocks = unlocks.map { SavedLevelProgress(it.levelId, it.completed, it.bestScore) },
             record = record,
+            stamps = stamps,
             preferences = preferences,
         )
     }

@@ -29,10 +29,11 @@ import org.junit.Test
  *   `daily.challenge_date` and `daily.mirrored` are data, never derived
  *   from the clock (the engine stays pure; docs/RULES.md: «If the day
  *   changes during a game the start date is respected»).
- * - The chained migration of docs/tasks/T19.md D3: a v2 document read by
- *   the current build becomes a v3 document with an empty daily slot and
- *   the revision preserved; a v2 document carrying daily keys is
- *   malformed, not migratable.
+ * - The chained migration of docs/tasks/T19.md D3 (extended by T20):
+ *   a v2 document read by the current build becomes a document of the
+ *   supported schema with an empty daily slot and empty stamps and the
+ *   revision preserved; a v2 document carrying daily keys is malformed,
+ *   not migratable.
  * - The strict parser still rejects unknown keys and incomplete slots;
  *   the validator rejects a damaged daily slot (unparsable date, missing
  *   mirror indicator) as corruption, never as data.
@@ -101,16 +102,22 @@ class SaveDocumentV3Test {
 
     @Test
     fun `a v2 document migrates with an empty daily slot preserving the revision`() {
-        // D3 of T19: the migration is chained (v1 -> v2 -> v3). A v2
-        // document read by the current build becomes v3 with an empty
-        // daily slot; the revision is preserved, never reset.
+        // D3 of T19, extended by T20: the migration is chained (v1 -> v2
+        // -> v3 -> v4). A v2 document read by the current build becomes
+        // v4 with an empty daily slot and empty stamps; the revision is
+        // preserved, never reset. The v2 text is built from the current
+        // writer by downgrading the version and dropping the v4-only
+        // stamp key (a v2 document carrying it is malformed, never
+        // migrated).
         val v2 = SaveSerializer.serialize(SaveDocument.fromEngine(newGame(0L)))
-            .replace("schema_version=3\n", "schema_version=2\n")
+            .replace("schema_version=${SaveSchema.SUPPORTED_SCHEMA_VERSION}\n", "schema_version=2\n")
+            .replace("stamps=-\n", "")
         val parsed = SaveSerializer.parse(v2)
         assertTrue("expected Success but got $parsed", parsed is ParseResult.Success)
         val document = (parsed as ParseResult.Success).document
         assertEquals(SaveSchema.SUPPORTED_SCHEMA_VERSION, document.schemaVersion)
         assertNull("a migrated v2 document starts with an empty daily slot", document.dailySession)
+        assertTrue("a migrated v2 document starts with empty stamps", document.stamps.isEmpty())
         assertNotNull("the free slot survives the migration", document.freeSession)
         assertEquals(0L, document.revision)
     }
@@ -119,10 +126,13 @@ class SaveDocumentV3Test {
     fun `a v2 document carrying daily keys is malformed not migratable`() {
         // The daily slot is part of schema v3 only: a v2 document with
         // daily keys is rejected by the parser, not migrated (the
-        // unknown-slot policy of T18 AC-3).
+        // unknown-slot policy of T18 AC-3). The v4-only stamp key is
+        // dropped first so the rejection comes from the daily keys.
         val state = newDailyGame(referenceCampaign(), campaignVersion(), date)
         val v3 = SaveDocument.fromEngine(state).copy(freeSession = null, campaignSession = null)
-        val v2 = SaveSerializer.serialize(v3).replace("schema_version=3\n", "schema_version=2\n")
+        val v2 = SaveSerializer.serialize(v3)
+            .replace("schema_version=${SaveSchema.SUPPORTED_SCHEMA_VERSION}\n", "schema_version=2\n")
+            .replace("stamps=-\n", "")
         val result = SaveSerializer.parse(v2)
         assertTrue(
             "a v2 document with daily keys must be Invalid but got $result",

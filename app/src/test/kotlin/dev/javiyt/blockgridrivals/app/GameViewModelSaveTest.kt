@@ -639,10 +639,13 @@ class GameViewModelSaveTest {
     fun `a future version is never offered, never reset and keeps the write block`() {
         // AC-8: a newer build's file is preserved — the issue explains
         // it, only a reset of the corrupted kind is offered, and writes
-        // stay blocked until the cause changes.
+        // stay blocked until the cause changes. The future version is
+        // computed from the supported schema (T20 bumped it to v4), so
+        // the test keeps its meaning across format bumps.
+        val future = SaveSchema.SUPPORTED_SCHEMA_VERSION + 1
         val store = FakeSaveStore()
-        store.loadResult = LoadResult.FutureVersion(3)
-        store.futureStoredVersion = 3
+        store.loadResult = LoadResult.FutureVersion(future)
+        store.futureStoredVersion = future
         val dispatcher = TestDispatcher()
         val viewModel = GameViewModel(
             FixedSeedSource(0L),
@@ -651,13 +654,13 @@ class GameViewModelSaveTest {
         )
         dispatcher.runCurrent()
 
-        assertEquals(SaveIssue.FutureVersion(3), viewModel.saveIssue.value)
+        assertEquals(SaveIssue.FutureVersion(future), viewModel.saveIssue.value)
         assertFalse(viewModel.savedSessions.value.canContinueFree)
 
         // The future issue is not resettable: it describes a condition
         // that persists until the cause changes.
         viewModel.resetCorruptedSave()
-        assertEquals(SaveIssue.FutureVersion(3), viewModel.saveIssue.value)
+        assertEquals(SaveIssue.FutureVersion(future), viewModel.saveIssue.value)
 
         // The write is refused: the newer file survives untouched.
         place(viewModel, 0)

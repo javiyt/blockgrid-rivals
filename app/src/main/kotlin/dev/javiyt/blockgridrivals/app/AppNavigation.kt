@@ -15,11 +15,13 @@ import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 /**
  * The routes of the app (docs/tasks/T15.md): Home offers Free and
  * Adventure; the chapter map lists the Adventure levels; the game
- * routes host [GameRoot]. Navigation is transient view state
- * (docs/ARCHITECTURE.md): the route survives a configuration change
- * through [rememberSaveable] and is never stored in [GameViewModel] nor
- * persisted. There is no navigation component: the app has one Activity,
- * one ViewModel and a single declarative interface.
+ * routes host [GameRoot]; the rewards route hosts the stamp calendar
+ * and the mosaic gallery (docs/tasks/T20.md). Navigation is transient
+ * view state (docs/ARCHITECTURE.md): the route survives a configuration
+ * change through [rememberSaveable] and is never stored in
+ * [GameViewModel] nor persisted. There is no navigation component: the
+ * app has one Activity, one ViewModel and a single declarative
+ * interface.
  */
 sealed interface AppRoute {
 
@@ -42,6 +44,14 @@ sealed interface AppRoute {
      * survives a configuration change without a calendar value.
      */
     data object DailyGame : AppRoute
+
+    /**
+     * The rewards of the wins (docs/tasks/T20.md): the stamp calendar
+     * and the mosaic gallery. The route carries no parameters: the
+     * stamps and the unlocks live in the models, so the route survives
+     * a configuration change without a value.
+     */
+    data object Rewards : AppRoute
 }
 
 /** Saves the route as a String so [rememberSaveable] can bundle it. */
@@ -53,6 +63,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             AppRoute.FreeGame -> "free"
             is AppRoute.CampaignGame -> "campaign:${route.levelId}"
             AppRoute.DailyGame -> "daily"
+            AppRoute.Rewards -> "rewards"
         }
     },
     restore = { text ->
@@ -60,6 +71,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             text == "map" -> AppRoute.ChapterMap
             text == "free" -> AppRoute.FreeGame
             text == "daily" -> AppRoute.DailyGame
+            text == "rewards" -> AppRoute.Rewards
             text.startsWith("campaign:") -> AppRoute.CampaignGame(text.removePrefix("campaign:"))
             else -> AppRoute.Home
         }
@@ -176,6 +188,12 @@ fun AppRoot(
                     route = AppRoute.DailyGame
                 }
             },
+            onRewards = {
+                // The rewards of the wins (T20): the stamp calendar and
+                // the mosaic gallery. The entry needs no session and no
+                // catalog, so the route changes unconditionally.
+                route = AppRoute.Rewards
+            },
             saveIssue = saveIssue,
             onResetCorruptedSave = { viewModel.resetCorruptedSave() },
         )
@@ -188,6 +206,12 @@ fun AppRoot(
                     route = AppRoute.CampaignGame(level.id)
                 }
             },
+            modifier = modifier,
+        )
+
+        AppRoute.Rewards -> RewardsScreen(
+            viewModel = viewModel,
+            campaignResult = campaignResult,
             modifier = modifier,
         )
 

@@ -48,9 +48,14 @@ class MainActivity : ComponentActivity() {
         // the saved document at construction and saves after every accepted
         // move, so the session survives the process.
         val saveStore = DataStoreGameSaveStore.shared(applicationContext)
+        // T20 (docs/tasks/T20.md): the daily stamp calendar is process
+        // data like the progress model — the ViewModel records the
+        // event date of every daily victory and every save document
+        // carries the calendar, so the wins survive the process.
+        val stampStore = StampStore()
         val viewModel: GameViewModel = ViewModelProvider(
             this,
-            GameViewModel.Factory(RandomSeedSource(), progressStore, saveStore),
+            GameViewModel.Factory(RandomSeedSource(), progressStore, stampStore, saveStore),
         )[GameViewModel::class.java]
         setContent {
             MaterialTheme {

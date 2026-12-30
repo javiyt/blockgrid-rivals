@@ -46,11 +46,24 @@ package dev.javiyt.blockgridrivals.app.save
  * board is never stored: mirroring is a pure function of the session
  * mode ([dev.javiyt.blockgridrivals.engine.mirrored]), so a save can
  * never drift from the geometry it was played with.
+ *
+ * Schema v4 (docs/tasks/T20.md) adds [KEY_STAMPS], the daily stamp
+ * calendar: one entry per calendar date won (the epoch day of the
+ * event date, sorted ascending and deduplicated), the persistence of
+ * «one stamp per date, with no penalty for missing a day»
+ * (docs/RULES.md). A v3 document migrates on read: its stamps start
+ * empty and the revision is preserved; a v3 document carrying a
+ * `stamps` key is malformed, not migratable. A v1 document migrates
+ * through the v2 and v3 chain. The stamp is the date of the victory
+ * event ([dev.javiyt.blockgridrivals.engine.GameState.challengeDate]),
+ * never a clock reading, so a clock rewind cannot duplicate or move a
+ * stamp. [MAX_STAMPS] bounds the calendar as a DoS guard and as the
+ * retention policy: the store keeps the most recent stamps.
  */
 object SaveSchema {
 
     /** Version of the save format understood by this reader and writer. */
-    const val SUPPORTED_SCHEMA_VERSION: Int = 3
+    const val SUPPORTED_SCHEMA_VERSION: Int = 4
 
     /**
      * Version of the game rules this writer emits; currently the single
@@ -67,6 +80,14 @@ object SaveSchema {
 
     /** Largest accepted value for a single key, in characters. */
     const val MAX_VALUE_CHARS: Int = 4096
+
+    /**
+     * Largest accepted number of daily stamps (docs/tasks/T20.md):
+     * one year of stamps is the retention policy — the stamp store
+     * keeps the most recent [MAX_STAMPS] dates and a document above
+     * the limit is damaged data, never guessed at.
+     */
+    const val MAX_STAMPS: Int = 366
 
     /** Marker for an empty list value in the text format. */
     const val EMPTY: String = "-"
@@ -126,6 +147,16 @@ object SaveSchema {
     const val KEY_UNLOCKS: String = "unlocks"
     const val KEY_RECORD: String = "record"
 
+    /**
+     * Daily stamp calendar (docs/tasks/T20.md, schema v4): comma
+     * separated epoch days of the won daily challenges, sorted
+     * ascending and deduplicated, or `-` when empty. One stamp per
+     * calendar date (docs/RULES.md: «One stamp per date, with no
+     * penalty for missing a day»). The value is the date of the
+     * victory event, never a clock reading.
+     */
+    const val KEY_STAMPS: String = "stamps"
+
     // -- Daily slot keys (schema v3, T19) ---------------------------------
 
     /**
@@ -179,6 +210,7 @@ object SaveSchema {
         KEY_REVISION,
         KEY_UNLOCKS,
         KEY_RECORD,
+        KEY_STAMPS,
     )
 
     /** Slot keys of a v2 document: session keys plus campaign keys. */
@@ -197,7 +229,7 @@ object SaveSchema {
     val LEGACY_SESSION_KEYS: Set<String> = SLOT_KEYS
 
     /**
-     * Every non-preference payload key of the current (v3) format; used
+     * Every non-preference payload key of the current (v4) format; used
      * by the strict parser. The flat session keys of v1 are deliberately
      * absent: they are only recognized while migrating a v1 document.
      */
@@ -207,7 +239,7 @@ object SaveSchema {
         DAILY_SLOT_KEYS.map { SLOT_PREFIX_DAILY + it }
 
     /**
-     * Every key any known format version may carry: the v3 payload keys
+     * Every key any known format version may carry: the v4 payload keys
      * plus the flat v1 session keys. Used by the scanner to reject
      * unknown keys before either parser runs.
      */
@@ -227,6 +259,10 @@ object SaveSchema {
         require(PAYLOAD_KEYS.intersect(LEGACY_SESSION_KEYS).isEmpty()) {
             "v3 payload keys must not collide with flat v1 session keys"
         }
+        // The stamp calendar is a shared key of the v4 shape (T20) and
+        // the retention policy bounds it: keep both invariants explicit.
+        require(KEY_STAMPS in SHARED_KEYS)
+        require(MAX_STAMPS > 0)
     }
 
     /** Key of [key] inside the Free slot. */

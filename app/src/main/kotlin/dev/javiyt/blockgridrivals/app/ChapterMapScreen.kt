@@ -317,17 +317,19 @@ private fun tileState(
     else -> TileState.BLOCKED
 }
 
-/** Resource of a chapter name; `null` for an unknown chapter. */
-private fun chapterNameRes(chapter: Int): Int? = when (chapter) {
+/** Resource of a chapter name; `null` for an unknown chapter. Internal: the
+ * Rewards gallery (T20) reuses the same names, one source of truth. */
+internal fun chapterNameRes(chapter: Int): Int? = when (chapter) {
     1 -> R.string.chapter_name_1
     2 -> R.string.chapter_name_2
     3 -> R.string.chapter_name_3
     else -> null
 }
 
-/** Header of one chapter panel: «Chapter %d — name» (docs/RULES.md). */
+/** Header of one chapter panel: «Chapter %d — name» (docs/RULES.md). Internal:
+ * the Rewards gallery (T20) reuses the same header. */
 @Composable
-private fun chapterTitle(chapter: Int): String {
+internal fun chapterTitle(chapter: Int): String {
     val nameRes = chapterNameRes(chapter)
     return if (nameRes != null) {
         stringResource(R.string.chapter_title, chapter, stringResource(nameRes))
