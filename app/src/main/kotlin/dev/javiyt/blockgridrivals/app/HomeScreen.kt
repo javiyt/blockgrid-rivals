@@ -80,6 +80,12 @@ fun HomeScreen(
     onContinueDaily: () -> Unit = {},
     /** Opens the stamp calendar and the mosaic gallery (docs/tasks/T20.md). */
     onRewards: () -> Unit = {},
+    /**
+     * Opens the tutorial of docs/tasks/T22.md. The entry is permanent:
+     * the app never forces the tutorial on launch (issue out-of-scope),
+     * and the only persisted record is whether it was already offered.
+     */
+    onTutorial: () -> Unit = {},
     /** Why the saved game could not be offered; `null` when clean (AC-8). */
     saveIssue: SaveIssue? = null,
     /** The explicit reset of a corrupted save (AC-8). */
@@ -219,6 +225,18 @@ fun HomeScreen(
             modifier = Modifier.testTag("home_rewards"),
         ) {
             Text(text = stringResource(R.string.home_rewards))
+        }
+        Spacer(Modifier.height(12.dp))
+        // The tutorial (T22): three brief exercises that teach placing,
+        // chaining and collecting gems. The entry is permanent — the
+        // app never forces the tutorial on launch (issue out-of-scope);
+        // it needs no catalog, so it stays available even when the
+        // catalog is broken, like Rewards.
+        Button(
+            onClick = onTutorial,
+            modifier = Modifier.testTag("home_tutorial"),
+        ) {
+            Text(text = stringResource(R.string.home_tutorial))
         }
     }
 

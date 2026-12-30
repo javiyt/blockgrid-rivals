@@ -52,6 +52,14 @@ sealed interface AppRoute {
      * a configuration change without a value.
      */
     data object Rewards : AppRoute
+
+    /**
+     * The tutorial of docs/tasks/T22.md: the three isolated exercises.
+     * The route carries no parameters — the exercises and the offered
+     * flag live in [TutorialViewModel] and its store — so the route
+     * survives a configuration change without a value.
+     */
+    data object Tutorial : AppRoute
 }
 
 /** Saves the route as a String so [rememberSaveable] can bundle it. */
@@ -64,6 +72,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             is AppRoute.CampaignGame -> "campaign:${route.levelId}"
             AppRoute.DailyGame -> "daily"
             AppRoute.Rewards -> "rewards"
+            AppRoute.Tutorial -> "tutorial"
         }
     },
     restore = { text ->
@@ -72,6 +81,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             text == "free" -> AppRoute.FreeGame
             text == "daily" -> AppRoute.DailyGame
             text == "rewards" -> AppRoute.Rewards
+            text == "tutorial" -> AppRoute.Tutorial
             text.startsWith("campaign:") -> AppRoute.CampaignGame(text.removePrefix("campaign:"))
             else -> AppRoute.Home
         }
@@ -105,6 +115,14 @@ private val AppRouteSaver = Saver<AppRoute, String>(
 fun AppRoot(
     viewModel: GameViewModel,
     campaignResult: CampaignLoadResult,
+    /**
+     * The tutorial ViewModel of docs/tasks/T22.md. Optional with a
+     * default so the existing call sites and the instrumented tests
+     * that never open the tutorial keep compiling; production always
+     * injects it (MainActivity), and the Home entry navigates only
+     * when it is present.
+     */
+    tutorialViewModel: TutorialViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
     var route by rememberSaveable(stateSaver = AppRouteSaver) {
@@ -194,6 +212,15 @@ fun AppRoot(
                 // catalog, so the route changes unconditionally.
                 route = AppRoute.Rewards
             },
+            onTutorial = {
+                // The tutorial (T22): user-initiated from Home — the
+                // app never forces it on launch (issue out-of-scope).
+                // The route changes only when the tutorial ViewModel is
+                // present (production always injects it).
+                if (tutorialViewModel != null) {
+                    route = AppRoute.Tutorial
+                }
+            },
             saveIssue = saveIssue,
             onResetCorruptedSave = { viewModel.resetCorruptedSave() },
         )
@@ -214,6 +241,17 @@ fun AppRoot(
             campaignResult = campaignResult,
             modifier = modifier,
         )
+
+        AppRoute.Tutorial -> tutorialViewModel?.let { tutorial ->
+            // The tutorial of T22: the isolated exercises. Exit — and
+            // the system Back of the BackHandler above — return to
+            // Home; the tutorial never mutates the live session (AC-3).
+            TutorialRoot(
+                viewModel = tutorial,
+                onExit = { route = AppRoute.Home },
+                modifier = modifier,
+            )
+        }
 
         AppRoute.DailyGame -> GameRoot(
             viewModel = viewModel,

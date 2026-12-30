@@ -80,8 +80,13 @@ const val NO_SELECTION: Int = -1
  * candidate lines from [resolve] over the hypothetical board. Pure
  * view data: it is never stored in the stable state nor persisted
  * (docs/ARCHITECTURE.md).
+ *
+ * `internal` since T22 (docs/tasks/T22.md): the tutorial reuses the
+ * production board through [BoardGrid] and [TrayRow] so it teaches the
+ * real tap and drag control with the one interaction implementation;
+ * no logic or signature changes.
  */
-private data class BoardPreview(
+internal data class BoardPreview(
     val silhouette: Set<Cell>,
     val valid: Boolean,
     val candidateCells: Set<Cell>,
@@ -276,7 +281,7 @@ fun GameRoot(
     )
 }
 
-private fun Int.toAnchorOrNull(): Anchor? =
+internal fun Int.toAnchorOrNull(): Anchor? =
     if (this in 0 until Board.SIZE * Board.SIZE) {
         Anchor(this / Board.SIZE, this % Board.SIZE)
     } else {
@@ -835,8 +840,10 @@ private fun DailyInfoBar(challengeDate: java.time.LocalDate?, modifier: Modifier
  * Maps an engine rejection to its explanatory string (T09, point 1).
  * The six values of [PlayRejection] are covered exhaustively, so a new
  * reason fails the build instead of rendering nothing.
+ *
+ * `internal` since T22: the tutorial reuses the rejection texts.
  */
-private fun PlayRejection.messageRes(): Int = when (this) {
+internal fun PlayRejection.messageRes(): Int = when (this) {
     PlayRejection.NOT_PLAYING -> R.string.rejection_not_playing
     PlayRejection.SESSION_MISMATCH -> R.string.rejection_session_mismatch
     PlayRejection.STALE_TURN -> R.string.rejection_stale_turn
@@ -879,7 +886,7 @@ private fun PointsHeader(gameState: GameState, modifier: Modifier) {
  * still reaches the cell (T10 distinguishes tap from drag by movement).
  */
 @Composable
-private fun BoardGrid(
+internal fun BoardGrid(
     gameState: GameState,
     preview: BoardPreview?,
     markedAnchor: Anchor?,
@@ -1112,7 +1119,7 @@ private fun BoardGrid(
 
 /** Tray with the three fixed slots A, B and C (indices 0, 1, 2). */
 @Composable
-private fun TrayRow(
+internal fun TrayRow(
     gameState: GameState,
     selectedSlot: Int,
     onSlotTap: (Int) -> Unit,

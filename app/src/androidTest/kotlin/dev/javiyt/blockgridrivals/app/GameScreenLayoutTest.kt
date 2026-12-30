@@ -126,7 +126,7 @@ class GameScreenLayoutTest {
     }
 
     @Test
-    fun `the layout survives a font scale of 1_5`() {
+    fun theLayoutSurvivesAFontScaleOf1_5() {
         // AC-2: at font scale 150% the header, the board and the tray
         // stay visible together — the texts wrap (they never truncate)
         // and the landscape side panel scrolls instead of clipping.

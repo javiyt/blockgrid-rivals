@@ -52,6 +52,16 @@ class MainActivity : ComponentActivity() {
         // event date of every daily victory and every save document
         // carries the calendar, so the wins survive the process.
         val stampStore = StampStore()
+        // T22 (docs/tasks/T22.md): the tutorial is isolated from the
+        // game session — its only persistence is the single «already
+        // offered» boolean, in a DataStore file separate from the save
+        // document. Process singleton like the save store (DataStore
+        // forbids two live instances per file; rotation re-resolves it).
+        val tutorialOfferStore = DataStoreTutorialOfferStore.shared(applicationContext)
+        val tutorialViewModel: TutorialViewModel = ViewModelProvider(
+            this,
+            TutorialViewModel.Factory(tutorialOfferStore),
+        )[TutorialViewModel::class.java]
         val viewModel: GameViewModel = ViewModelProvider(
             this,
             GameViewModel.Factory(RandomSeedSource(), progressStore, stampStore, saveStore),
@@ -65,6 +75,7 @@ class MainActivity : ComponentActivity() {
                     AppRoot(
                         viewModel = viewModel,
                         campaignResult = campaignResult,
+                        tutorialViewModel = tutorialViewModel,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }

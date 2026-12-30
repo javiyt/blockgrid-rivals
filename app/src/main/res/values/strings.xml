@@ -153,4 +153,28 @@
     <string name="mosaic_tile_description">Tile %1$d of chapter %2$d: %3$s</string>
     <string name="mosaic_tile_revealed">revealed</string>
     <string name="mosaic_tile_locked">locked</string>
+
+    <!-- Tutorial (T22): user-initiated rehearsal from Home with three
+         brief exercises — the pair at G1 (14 points), the cross dot
+         (49 points, two lines) and the gem row. Skip, Repeat and Exit
+         are present in every exercise; the only persisted record is
+         whether the tutorial was already offered (the app never forces
+         it on launch). The rejection texts and the gem cell semantics
+         are reused from the game screens. -->
+    <string name="home_tutorial">Tutorial</string>
+    <string name="tutorial_title">Tutorial</string>
+    <string name="tutorial_progress">Exercise %1$d of %2$d</string>
+    <string name="tutorial_prompt_1">Place the horizontal pair at G1 to complete the top row.</string>
+    <string name="tutorial_prompt_2">Place the dot on the free cell of the cross to complete the row and the column at once.</string>
+    <string name="tutorial_prompt_3">Place the horizontal pair on the last two cells to close the row and collect the gem.</string>
+    <string name="tutorial_skip">Skip</string>
+    <string name="tutorial_repeat">Repeat</string>
+    <string name="tutorial_exit">Exit</string>
+    <string name="tutorial_next">Next</string>
+    <string name="tutorial_success">Exercise complete!</string>
+    <string name="tutorial_success_points">Points earned: %1$d</string>
+    <string name="tutorial_success_lines">Lines completed: %1$d</string>
+    <string name="tutorial_success_gems">Gems collected: %1$d</string>
+    <string name="tutorial_failure">The pieces are exhausted.</string>
+    <string name="tutorial_complete">Tutorial complete!</string>
 </resources>
