@@ -33,6 +33,12 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // T27 (docs/tasks/T27.md point 1): the optimized build is
+            // measured with a profileable optimized build, so the
+            // release variant is profileable (android:profileable).
+            // The flag changes no runtime behavior; T28 owns the
+            // publication of the release APK.
+            isProfileable = true
         }
     }
 

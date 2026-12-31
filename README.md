@@ -113,6 +113,7 @@ In later sessions replace T01 with the chosen ID and T02 with the next one. To r
 - [Architecture and commands](docs/ARCHITECTURE.md)
 - [Manual tests](docs/MANUAL-TESTS.md)
 - [Game balance (T26)](docs/BALANCE.md)
+- [Performance evidence (T27)](docs/performance.md)
 - [AI protocol](AGENTS.md)
 
 ## Milestones

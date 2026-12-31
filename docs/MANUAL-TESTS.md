@@ -21,6 +21,8 @@ adb pull /sdcard/Android/data/dev.javiyt.blockgridrivals/files/t25-screenshots/
 
 The rule is strictly best-effort: a capture problem never masks the real failure, and the HTML/XML reports remain the primary failure artifacts.
 
+For the performance measurement of a long game (smoothness and consumption — T27), see [Performance evidence](performance.md) and the `scripts/perf.sh` driver documented there; it reuses the same device-detection contract as `scripts/instrumented.sh`.
+
 ## Reproducible emulator setup
 
 The CI job self-scripts the AVD with the SDK command line tools only (no Android Studio). The same recipe works locally — verified on an arm64 host with the `android-34/google_apis/arm64-v8a` and `android-26/google_apis/arm64-v8a` images, and on CI with the `x86_64` variants:
