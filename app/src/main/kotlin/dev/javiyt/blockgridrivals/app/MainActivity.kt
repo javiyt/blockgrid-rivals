@@ -85,6 +85,13 @@ class MainActivity : ComponentActivity() {
                         campaignResult = campaignResult,
                         tutorialViewModel = tutorialViewModel,
                         sound = gameSound,
+                        // T32 (docs/tasks/T32.md, issue #32): the duel
+                        // room needs a channel source; production has
+                        // none until T33 (#33) supplies the LAN
+                        // transport, so the Home duel entry stays
+                        // disabled with an explanation (no invented
+                        // connection in production).
+                        duelRoomViewModel = null,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }
