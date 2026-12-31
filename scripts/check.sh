@@ -17,6 +17,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-# Tasks in the same order as docs/tasks/T02.md:
-# JVM tests of both modules, debug lint and debug APK.
-./gradlew --no-daemon :engine:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+# Tasks in the same order as docs/tasks/T02.md, plus the duel module
+# tests of T29 (docs/tasks/T29.md: «add it to the fast check»):
+# JVM tests of all three modules, debug lint and debug APK.
+./gradlew --no-daemon :engine:test :duel:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

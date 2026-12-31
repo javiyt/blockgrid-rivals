@@ -24,3 +24,4 @@ rootProject.name = "BlockGridRivals"
 
 include(":app")
 include(":engine")
+include(":duel")
