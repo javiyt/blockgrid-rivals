@@ -4,6 +4,13 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+// T28 (docs/tasks/T28.md point 1): optional signing configuration for the beta variant.
+// The keystore must exist outside Git (e.g., $HOME/.blockgrid/beta-test.jks).
+// If keystore.properties is missing, assembleBeta produces an unsigned APK.
+// Never commit keystore files or credentials (AC-3).
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val hasKeystoreProperties = keystorePropertiesFile.exists()
+
 // T12 (docs/tasks/T12.md, point 1; docs/RULES.md «Included campaign»):
 // only content/campaign.json is packaged as a game resource. The copy is
 // a whitelist of a single file — never a srcDir of the whole content/
@@ -24,8 +31,9 @@ android {
         applicationId = "dev.javiyt.blockgridrivals"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        // T28: versionCode can be overridden via -Pblockgrid.versionCode for update testing
+        versionCode = (project.findProperty("blockgrid.versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = "0.1.0-beta01"
         // Instrumented Compose tests (T09): the standard AndroidX runner.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -39,6 +47,42 @@ android {
             // The flag changes no runtime behavior; T28 owns the
             // publication of the release APK.
             isProfileable = true
+        }
+
+        // T28 (docs/tasks/T28.md point 1): beta variant for local testing.
+        // - applicationIdSuffix separates beta data space from debug
+        // - versionName 0.1.0-beta01 identifies the private beta
+        // - versionCode can be overridden via -Pblockgrid.versionCode for updates
+        // - Conditional signing: uses keystore.properties if present, else unsigned
+        create("beta") {
+            isDebuggable = false
+            isMinifyEnabled = false
+            applicationIdSuffix = ".beta"
+
+            // Conditional signing configuration (T28 AC-2: document pending if missing)
+            if (hasKeystoreProperties) {
+                // Load keystore properties manually (avoids java.util.Properties import issues in Kotlin DSL)
+                val props = mutableMapOf<String, String>()
+                keystorePropertiesFile.readLines().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                        val parts = trimmed.split("=", limit = 2)
+                        if (parts.size == 2) {
+                            props[parts[0].trim()] = parts[1].trim()
+                        }
+                    }
+                }
+                
+                signingConfigs {
+                    create("beta") {
+                        storeFile = file(props["storeFile"] ?: error("storeFile not found in keystore.properties"))
+                        storePassword = props["storePassword"] ?: error("storePassword not found in keystore.properties")
+                        keyAlias = props["keyAlias"] ?: error("keyAlias not found in keystore.properties")
+                        keyPassword = props["keyPassword"] ?: error("keyPassword not found in keystore.properties")
+                    }
+                }
+                signingConfig = signingConfigs.getByName("beta")
+            }
         }
     }
 

@@ -66,6 +66,96 @@ On an x86_64 host or runner, swap the image for `system-images;android-34;google
 
 **What this journey proves**: the save document survives the process; a fresh process starts new and offers the saved session only after the load lands; «Continue» applies the full session (the whole `GameState` round-trips). **What it cannot catch**: a kill landing *during* the save write — the atomic writer of the save store is covered by the JVM tests instead.
 
+## Journey: update over a previous beta (manual, T28)
+
+**Why manual**: the instrumentation cannot install two different APKs in a single run. This journey verifies that data (record, tray, map progress, stamps) survives an update via `adb install -r` when the signature and applicationId remain the same.
+
+**Prerequisites**:
+- A device or emulator with USB debugging enabled (`adb devices` lists it as `device`)
+- The beta variant built with a test key outside Git (see [docs/BETA.md](BETA.md))
+- `keystore.properties` present for signed builds (optional; unsigned builds cannot test updates)
+
+**Procedure**:
+
+1. **Create test key** (if not already present):
+   ```bash
+   mkdir -p "$HOME/.blockgrid"
+   keytool -genkeypair -v \
+     -keystore "$HOME/.blockgrid/beta-test.jks" \
+     -alias beta-test \
+     -keyalg RSA -keysize 2048 -validity 10000 \
+     -storepass beta-test-password -keypass beta-test-password \
+     -dname "CN=BlockGrid Beta Test, OU=Testing, O=Local, L=Local, C=ES"
+   ```
+
+2. **Configure signing** (optional, for update testing):
+   ```bash
+   # Create keystore.properties in repo root (gitignored)
+   cat > keystore.properties <<EOF
+   storeFile=$HOME/.blockgrid/beta-test.jks
+   storePassword=beta-test-password
+   keyAlias=beta-test
+   keyPassword=beta-test-password
+   EOF
+   ```
+
+3. **Build rehearsal APK** (baseline for update):
+   ```bash
+   ./gradlew :app:assembleBeta -Pblockgrid.versionCode=1
+   # Record SHA-256: shasum -a 256 app/build/outputs/apk/beta/app-beta.apk
+   ```
+
+4. **Install clean**:
+   ```bash
+   adb install app/build/outputs/apk/beta/app-beta.apk
+   ```
+
+5. **Play in airplane mode** (generate data):
+   ```bash
+   adb shell svc wifi disable
+   adb shell svc data disable
+   ```
+   - Open the app from launcher
+   - Play Free mode: make moves to generate a record
+   - Play Adventure: progress through level map
+   - Complete Daily challenge: earn a stamp
+   - Close the app: `adb shell am kill dev.javiyt.blockgridrivals.beta`
+
+6. **Reopen and verify data persists**:
+   ```bash
+   adb shell monkey -p dev.javiyt.blockgridrivals.beta -c android.intent.category.LAUNCHER 1
+   ```
+   - Verify record, tray, map progress, and stamps are preserved
+   - Take screenshots or logs as evidence
+
+7. **Build update APK** (higher versionCode, same signature):
+   ```bash
+   ./gradlew :app:assembleBeta -Pblockgrid.versionCode=2
+   # Record SHA-256: shasum -a 256 app/build/outputs/apk/beta/app-beta.apk
+   ```
+
+8. **Update over previous beta**:
+   ```bash
+   adb install -r app/build/outputs/apk/beta/app-beta.apk
+   ```
+
+9. **Verify data preservation**:
+   - Open the app
+   - Verify record, tray, map progress, and stamps are preserved
+   - Take screenshots or logs as evidence (before/after comparison)
+
+10. **Restore connectivity**:
+    ```bash
+    adb shell svc wifi enable
+    adb shell svc data enable
+    ```
+
+**Expected result**: All data (record, tray, map progress, stamps) survives the update. The applicationId `dev.javiyt.blockgridrivals.beta` and signature remain the same, so Android preserves the app's data directory.
+
+**What this journey proves**: Data persistence across updates when signature and applicationId match. **What it cannot catch**: Data loss if the signature or applicationId changes (which would be a bug, not a feature).
+
+**Evidence required (AC-1)**: Document before/after with screenshots or logs showing data preservation. Record commit, version, variant, SHA-256, tested device, and open failures (AC-3).
+
 ## Where each journey is verified
 
 | Journey | Verification |
@@ -76,3 +166,4 @@ On an x86_64 host or runner, swap the image for `system-images;android-34;google
 | Activity recreation vs process kill | `RecreationJourneyTest` (automated) + `GameViewModelSaveTest` (JVM) |
 | Tutorial skip, drag in Free/Adventure, error/rejection, cross, pause, terminal + reset | the eight existing journey files (automated; see the suite report) |
 | Process death in the background | **this manual journey** |
+| Update over previous beta (data preservation) | **this manual journey** (T28) |

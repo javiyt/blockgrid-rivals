@@ -114,6 +114,7 @@ In later sessions replace T01 with the chosen ID and T02 with the next one. To r
 - [Manual tests](docs/MANUAL-TESTS.md)
 - [Game balance (T26)](docs/BALANCE.md)
 - [Performance evidence (T27)](docs/performance.md)
+- [Private beta (T28)](docs/BETA.md)
 - [AI protocol](AGENTS.md)
 
 ## Milestones
