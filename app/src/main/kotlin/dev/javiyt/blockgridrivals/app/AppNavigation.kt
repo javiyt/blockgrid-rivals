@@ -9,6 +9,8 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import dev.javiyt.blockgridrivals.app.duel.DuelRoomScreen
+import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
 import dev.javiyt.blockgridrivals.engine.GameMode
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 
@@ -69,6 +71,13 @@ sealed interface AppRoute {
      * change without a value.
      */
     data object Settings : AppRoute
+
+    /**
+     * The local duel room of docs/tasks/T32.md (issue #32): the room
+     * state lives in [DuelRoomViewModel], so the route carries no
+     * parameters and survives a configuration change without a value.
+     */
+    data object DuelRoom : AppRoute
 }
 
 /** Saves the route as a String so [rememberSaveable] can bundle it. */
@@ -83,6 +92,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             AppRoute.Rewards -> "rewards"
             AppRoute.Tutorial -> "tutorial"
             AppRoute.Settings -> "settings"
+            AppRoute.DuelRoom -> "duel"
         }
     },
     restore = { text ->
@@ -93,6 +103,7 @@ private val AppRouteSaver = Saver<AppRoute, String>(
             text == "rewards" -> AppRoute.Rewards
             text == "tutorial" -> AppRoute.Tutorial
             text == "settings" -> AppRoute.Settings
+            text == "duel" -> AppRoute.DuelRoom
             text.startsWith("campaign:") -> AppRoute.CampaignGame(text.removePrefix("campaign:"))
             else -> AppRoute.Home
         }
@@ -127,6 +138,16 @@ private val AppRouteSaver = Saver<AppRoute, String>(
  * through [GameViewModel.updateSetting] (document-level data) and the
  * [sound] channel is injected into the game routes ([NoGameSound] by
  * default, so the existing call sites keep compiling).
+ *
+ * T32 (docs/tasks/T32.md, issue #32) adds the duel room route: the
+ * room state lives in [DuelRoomViewModel] (injected `null` in
+ * production until T33 (#33) supplies the LAN channel source), the
+ * Home duel entry opens it only when it is present, and leaving the
+ * route — the system Back or the explicit exits — releases the room
+ * (the release is idempotent). The release never happens on a mere
+ * composition dispose: a configuration change disposes and re-emits
+ * the composition, and the room must survive it (AC-7), so the route
+ * exit — not the dispose — owns the release.
  */
 @Composable
 fun AppRoot(
@@ -147,6 +168,15 @@ fun AppRoot(
      * (MainActivity), which releases its resources on exit.
      */
     sound: GameSound = NoGameSound,
+    /**
+     * The duel room ViewModel of docs/tasks/T32.md (issue #32).
+     * Optional with a default so the existing call sites and the
+     * instrumented tests keep compiling; production injects `null`
+     * until T33 (#33) supplies the LAN channel source — the Home duel
+     * entry stays disabled with an explanation while it is null (no
+     * invented connection in production, issue out-of-scope clause).
+     */
+    duelRoomViewModel: DuelRoomViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
     var route by rememberSaveable(stateSaver = AppRouteSaver) {
@@ -160,15 +190,24 @@ fun AppRoot(
     val settings by viewModel.settings.collectAsState()
 
     // Keep the Back behavior: Back returns to Home from every route but
-    // Home, where the system Back keeps exiting the app.
+    // Home, where the system Back keeps exiting the app. Leaving the
+    // duel room releases it (T32, AC-7); the release is idempotent and
+    // a ViewModel without a room is a no-op, so the Back of any other
+    // route never fabricates a cancellation state.
     if (route != AppRoute.Home) {
-        BackHandler { route = AppRoute.Home }
+        BackHandler {
+            if (route == AppRoute.DuelRoom) {
+                duelRoomViewModel?.exitRoom()
+            }
+            route = AppRoute.Home
+        }
     }
 
     when (route) {
         AppRoute.Home -> HomeScreen(
             adventureAvailable =
                 campaignResult is CampaignLoadResult.Success && progressStore != null,
+            duelAvailable = duelRoomViewModel != null,
             onFree = {
                 // The Free session is created or resumed here, never
                 // during a recomposition (docs/ARCHITECTURE.md).
@@ -176,6 +215,18 @@ fun AppRoot(
                 route = AppRoute.FreeGame
             },
             onAdventure = { route = AppRoute.ChapterMap },
+            onDuel = {
+                // The duel room (T32): entering the route returns the
+                // room to a fresh lobby — a previous cancel leaves a
+                // terminal state that would otherwise block the entry —
+                // and the route changes only when the room ViewModel is
+                // present; production injects `null` until T33 (#33)
+                // supplies the LAN channel source.
+                if (duelRoomViewModel != null) {
+                    duelRoomViewModel.recreate()
+                    route = AppRoute.DuelRoom
+                }
+            },
             modifier = modifier,
             canContinueFree = savedSessions.canContinueFree,
             onContinueFree = {
@@ -297,6 +348,26 @@ fun AppRoot(
             },
             modifier = modifier,
         )
+
+        AppRoute.DuelRoom -> duelRoomViewModel?.let { duel ->
+            // The duel room (T32): the room lives in the ViewModel, so
+            // a rotation recomposes this screen over the same room and
+            // the same route (AC-7) — the composition dispose never
+            // releases it. Leaving the route (the Back handler above or
+            // the explicit exits below) releases the room; the release
+            // is idempotent, so a ViewModel without a room never
+            // fabricates a cancellation state.
+            DuelRoomScreen(
+                viewModel = duel,
+                onExit = {
+                    // AC-3b/AC-7: cancel releases the room first, then
+                    // the route changes.
+                    duel.cancel()
+                    route = AppRoute.Home
+                },
+                modifier = modifier,
+            )
+        }
 
         AppRoute.DailyGame -> GameRoot(
             viewModel = viewModel,

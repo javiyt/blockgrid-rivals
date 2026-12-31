@@ -114,6 +114,11 @@ android {
 dependencies {
     // :app → :engine (T01). The engine is pure Kotlin/JVM, without Android.
     implementation(project(":engine"))
+    // :app → :duel (T32, docs/tasks/T32.md): the room UI consumes the duel
+    // protocol (DuelSession) and the in-memory channel seam. T33 (#33) will
+    // supply the LAN transport that feeds the same session; the protocol
+    // module itself is never modified from here.
+    implementation(project(":duel"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

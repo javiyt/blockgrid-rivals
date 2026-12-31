@@ -61,12 +61,27 @@ import dev.javiyt.blockgridrivals.R
  * motion). The entry needs no catalog and no store to be reachable —
  * the switches are document-level data applied from memory — so it
  * stays available always, like Rewards and Tutorial.
+ *
+ * T32 (docs/tasks/T32.md, issue #32) adds the Duel entry: it opens
+ * the local duel room. The entry is permanent but disabled while no
+ * channel source exists — production injects `null` until T33 (#33)
+ * supplies the LAN transport — and it explains the unavailability,
+ * like Adventure does with a broken catalog.
  */
 @Composable
 fun HomeScreen(
     adventureAvailable: Boolean,
     onFree: () -> Unit,
     onAdventure: () -> Unit,
+    /**
+     * The duel entry availability (docs/tasks/T32.md): true only when
+     * a channel source exists. Production injects `null` until T33
+     * (#33), so the button stays disabled with an explanation — no
+     * invented connection in production (issue out-of-scope clause).
+     */
+    duelAvailable: Boolean = false,
+    /** Opens the duel room (docs/tasks/T32.md). */
+    onDuel: () -> Unit = {},
     modifier: Modifier = Modifier,
     /** A saved Free session is playing: «Continue»/«New game» replace «Free». */
     canContinueFree: Boolean = false,
@@ -169,6 +184,28 @@ fun HomeScreen(
                 text = stringResource(R.string.campaign_unavailable),
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("campaign_error").padding(top = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        // The duel room (T32, docs/tasks/T32.md): the entry is
+        // permanent but only reachable when a channel source exists;
+        // production has none until T33 (#33), so the button stays
+        // disabled with the explanation (issue out-of-scope clause: no
+        // invented connection in production).
+        Button(
+            onClick = onDuel,
+            enabled = duelAvailable,
+            modifier = Modifier.testTag("home_duel"),
+        ) {
+            Text(text = stringResource(R.string.home_duel))
+        }
+        if (!duelAvailable) {
+            // No channel source yet: the entry explains itself instead
+            // of opening an empty room (the same enabled-semantics
+            // pattern as Adventure — tests never depend on colors).
+            Text(
+                text = stringResource(R.string.duel_unavailable),
+                modifier = Modifier.testTag("duel_unavailable").padding(top = 4.dp),
             )
         }
         // The save-issue notices (T18, AC-8): each case explains itself;

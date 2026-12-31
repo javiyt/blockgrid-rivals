@@ -223,4 +223,48 @@
     <string name="setting_vibration_description">Haptic feedback on every accepted placement.</string>
     <string name="setting_reduced_motion">Reduced motion</string>
     <string name="setting_reduced_motion_description">Instant visual feedback without animation.</string>
+
+    <!-- The duel room of docs/tasks/T32.md (issue #32): the Home
+         entry — permanent but disabled while no channel source exists,
+         with the same explanation pattern as the unavailable
+         adventure —, the room lobby with the T12 level selector, the
+         confirmation panel with the offered level and its goals, the
+         single human gate «Propose» of the protocol (decision D3), the
+         three-second pre-round countdown (AC-6), and the terminal
+         panels of rejection, incompatibility, room full and closure
+         (AC-3, AC-4, AC-5, AC-7). The texts follow the single English
+         language of the repo (norm of this file, pending
+         localization). -->
+    <string name="home_duel">Duel</string>
+    <string name="duel_unavailable">Duels are unavailable right now.</string>
+    <string name="duel_lobby_title">Choose a level</string>
+    <string name="duel_level_selected">Level %1$s: selected</string>
+    <string name="duel_level_label_format">%1$s · %2$s · %3$s</string>
+    <string name="duel_level_label">Level: %1$s</string>
+    <string name="duel_create">Create room</string>
+    <string name="duel_join">Join room</string>
+    <string name="duel_waiting">Waiting for the rival</string>
+    <string name="duel_waiting_explanation">The room opens when the second player joins.</string>
+    <string name="duel_joining">Connecting to the room</string>
+    <string name="duel_joining_explanation">Looking for the challenge being offered.</string>
+    <string name="duel_cancel">Cancel</string>
+    <string name="duel_confirming">Confirm the challenge</string>
+    <string name="duel_propose">Propose</string>
+    <string name="duel_goals_format">Lines: %1$d · Gems: %2$d</string>
+    <string name="duel_confirmed_both">Both players confirmed</string>
+    <string name="duel_waiting_confirmation">Waiting for confirmation</string>
+    <string name="duel_countdown_format">Starting in %1$d</string>
+    <string name="duel_countdown_semantics">Countdown: %1$d seconds remaining</string>
+    <string name="duel_countdown_explanation">Nobody can place during the countdown.</string>
+    <string name="duel_running">Round in progress</string>
+    <string name="duel_rejected">Room rejected</string>
+    <string name="duel_incompatible">Incompatible room</string>
+    <string name="duel_reason_format">Reason: %1$s</string>
+    <string name="duel_reject_explanation">The challenge changed after the first confirmation. The protocol rejected it before playing.</string>
+    <string name="duel_update_explanation">This room needs a different version of the game. Update the app to play.</string>
+    <string name="duel_recreate">Create again</string>
+    <string name="duel_home">Back to Home</string>
+    <string name="duel_room_full">Room full</string>
+    <string name="duel_room_full_explanation">A third participant cannot enter. The room keeps its two players.</string>
+    <string name="duel_closed">Room closed</string>
 </resources>
