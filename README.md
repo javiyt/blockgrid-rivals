@@ -40,7 +40,7 @@ git clone https://github.com/javiyt/blockgrid-rivals.git && cd blockgrid-rivals
 python3 content/validate_levels.py
 ```
 
-`./scripts/check.sh` runs in this order `:engine:test`, `:app:testDebugUnitTest`, `:app:lintDebug` and `:app:assembleDebug`, and stops at the first error with a non-zero exit code. It is the same task list that the GitHub Actions `Android CI` workflow runs (T02).
+`./scripts/check.sh` runs in this order `:engine:test`, `:duel:test`, `:app:testDebugUnitTest`, `:app:lintDebug` and `:app:assembleDebug`, and stops at the first error with a non-zero exit code. It is the same task list that the GitHub Actions `Android CI` workflow runs (T02, T29).
 
 The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. `local.properties` (with `sdk.dir=...`) and the builds are excluded by `.gitignore`, as are keys and keystores.
 
@@ -48,7 +48,7 @@ To install on a device or emulator: `./gradlew :app:installDebug` (requires ADB 
 
 ## Verification and CI
 
-The reproducible verification lives in `scripts/check.sh`: it runs the JVM tests of both modules (`:engine:test`, `:app:testDebugUnitTest`), the debug lint and the debug APK build, and fails at the first error. The `Android CI` workflow runs that same script, so local and CI share a single task list.
+The reproducible verification lives in `scripts/check.sh`: it runs the JVM tests of the three modules (`:engine:test`, `:duel:test`, `:app:testDebugUnitTest`), the debug lint and the debug APK build, and fails at the first error. The `Android CI` workflow runs that same script, so local and CI share a single task list. The `:duel` module holds the shared challenge and the victory rules of the local duel (docs/tasks/T29.md, [docs/DUELS.md](docs/DUELS.md)); its tests can also run alone with `./gradlew :duel:test` and need no Android SDK.
 
 The fast workflow never needs an emulator (T25). The instrumented journeys run in a separate, schedulable workflow — `Android instrumented journeys` — triggered manually or weekly, never on pull requests or pushes. It boots a headless emulator on the minimum API (26) and a recent one (34), runs the whole androidTest suite and uploads the reports, the failure screenshots and the emulator log. Locally, `scripts/instrumented.sh` runs the same suite against a connected device or emulator; the manual procedure that instrumentation cannot produce — process death in the background — is documented in [docs/MANUAL-TESTS.md](docs/MANUAL-TESTS.md).
 
@@ -56,7 +56,7 @@ The workflow is triggered on every `pull_request` and on every `push` to `main`,
 
 **Repeat a run without secrets**: from the GitHub Actions tab, open the failed run and use «Re-run jobs», or trigger `Android CI` manually with `workflow_dispatch`. No token nor secret is needed in the repository; the workflow only reads the content (`contents: read`) and publishes nor deploys anything.
 
-**Failure diagnosis**: when the CI job fails, the `verification-reports` artifact attaches the test reports (XML/HTML) of both modules and the lint reports. Locally, the Gradle trace points to the failed task and test; the reports are in `engine/build/reports/tests` and `app/build/reports`.
+**Failure diagnosis**: when the CI job fails, the `verification-reports` artifact attaches the test reports (XML/HTML) of the three modules and the lint reports. Locally, the Gradle trace points to the failed task and test; the reports are in `engine/build/reports/tests`, `duel/build/reports/tests` and `app/build/reports`.
 
 **Environment failure versus code failure**:
 
@@ -113,6 +113,8 @@ In later sessions replace T01 with the chosen ID and T02 with the next one. To r
 - [Architecture and commands](docs/ARCHITECTURE.md)
 - [Manual tests](docs/MANUAL-TESTS.md)
 - [Game balance (T26)](docs/BALANCE.md)
+- [Performance evidence (T27)](docs/performance.md)
+- [Private beta (T28)](docs/BETA.md)
 - [AI protocol](AGENTS.md)
 
 ## Milestones

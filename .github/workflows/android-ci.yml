@@ -40,8 +40,9 @@ jobs:
             gradle-${{ runner.os }}-
 
       # Local/CI parity (T02): the job runs the same script used locally,
-      # scripts/check.sh, with the four tasks :engine:test :app:testDebugUnitTest
-      # :app:lintDebug :app:assembleDebug in the same order.
+      # scripts/check.sh, with the five tasks :engine:test :duel:test
+      # :app:testDebugUnitTest :app:lintDebug :app:assembleDebug in the
+      # same order.
       - name: Verify (tests, lint and debug APK)
         run: |
           # local.properties (machine-local sdk.dir) must not apply on the runner;
@@ -59,6 +60,8 @@ jobs:
           path: |
             engine/build/reports/tests
             engine/build/test-results
+            duel/build/reports/tests
+            duel/build/test-results
             app/build/reports/tests
             app/build/test-results
             app/build/reports/lint-results-*

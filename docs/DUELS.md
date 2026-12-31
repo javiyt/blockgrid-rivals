@@ -31,6 +31,74 @@ There is no play time limit, no speed bonus and no latency penalty. The formula 
 - Immutable challenge with protocol version, rules and catalog version, round ID, level, mirrored variant, origin date if applicable and SHA-256 fingerprint of the effective definition. Compute with the standard library over a documented canonical UTF-8 format with test vectors. Include geometries, board with gems, order of all batches, goals and scoring version. Both load local content and reject differences before playing. For the daily challenge use the date set by the host and show it on both phones.
 - A room admits two players. Random session and round identifiers. Create a new round with each rematch. Do not accept old messages nor allow replacing a participant mid-game. The room creator and the owner of a Wi-Fi Direct group can be different people.
 
+## Canonical challenge bytes
+
+The `:duel` module of docs/tasks/T29.md implements the challenge above with `ChallengeSpec`. Its effective content encodes to a canonical UTF-8 text: LF-separated lines, exactly one trailing LF, decimal ASCII integers and no spaces, comments or locale. The fingerprint is the SHA-256 of those bytes (JDK standard library), rendered as 64 lowercase hex characters. The text carries:
+
+| Line | Content |
+|---|---|
+| `bgrd-challenge:1` | format marker of the grammar |
+| `protocol:1` | duel protocol version (docs/DUELS.md «Protocol v1») |
+| `scoring:1` | scoring formula version (docs/RULES.md, T07) |
+| `catalog:1` | campaign document version (T12) |
+| `level:` | level ID, restricted to `[A-Za-z0-9_-]+` |
+| `shapes:` | geometries joined by commas, in the contractual order of the catalog |
+| `board:` | exactly eight lines, rows 0–7 as written, gems included |
+| `batch:` | one line per batch, file order preserved, piece indices joined by commas |
+| `goals:` | cumulative line and gem goals |
+
+Excluded by design: the round ID, the host/creator role and the dates (the daily variant is out of the T29 scope). Changing the round ID never changes the fingerprint nor the initial state, so swapping who creates the room does not alter the winner. The level ID restriction and the rule that a geometry cannot contain the separator characters (`\n`, `:` or `,`) keep the grammar unambiguous against crafted content. The fingerprint is a consistency check between the two phones (reject differences before playing); it is not authentication and promises no protection against modified applications.
+
+**Test vectors** (pinned in `ChallengeSpecTest`; recompute with `printf '%s' "$canonical" | shasum -a 256` if the content ever changes).
+
+Fixture level `T29` (hand-built, catalog v1, board `..*.....` on row 0 and seven empty rows, batches `[0,1,2]` and `[3,4,5]`, goals 1 line / 0 gems):
+
+```
+bgrd-challenge:1
+protocol:1
+scoring:1
+catalog:1
+level:T29
+shapes:X,XX,X/X,XXX,X/X/X,X./XX,.X/XX,XX/XX,XXX/.X.,.XX/XX.,XXXX,X./X./XX
+board:..*.....
+board:........
+board:........
+board:........
+board:........
+board:........
+board:........
+board:........
+batch:0:0,1,2
+batch:1:3,4,5
+goals:1,0
+```
+
+SHA-256 fingerprint: `ba08a2047c877f79e87370cf908497a7c24611e291d6d65a2bf88ed22c75c9d0`.
+
+Real level `L01` of content/campaign.json (board `XXXXXX..` on row 0 and seven empty rows, batches `[1,7,5]` and `[5,5,11]`, goals 1 line / 0 gems):
+
+```
+bgrd-challenge:1
+protocol:1
+scoring:1
+catalog:1
+level:L01
+shapes:X,XX,X/X,XXX,X/X/X,X./XX,.X/XX,XX/XX,XXX/.X.,.XX/XX.,XXXX,X./X./XX
+board:XXXXXX..
+board:........
+board:........
+board:........
+board:........
+board:........
+board:........
+board:........
+batch:0:1,7,5
+batch:1:5,5,11
+goals:1,0
+```
+
+SHA-256 fingerprint: `753226ac3a4a4da66b7e616f10e10ed3e13491e617a5e4e884b736ee5e1777e7`.
+
 ## Protocol v1
 
 Separate the transport from the logic. Use a bidirectional byte channel with cancelable reads and writes. For each frame, four-byte integer length in network order and UTF-8 JSON of up to 16 KiB. Reject zero size, excess, truncated data and impossible fields. Do not deserialize arbitrary objects. A single bounded write queue per channel. I/O waits stay off the main thread.

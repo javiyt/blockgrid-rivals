@@ -65,7 +65,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -2006,8 +2005,6 @@ private fun CursorButton(
     }
 }
 
-// region Previews (AC-4): empty board, a cross and a finished game.
-
 /**
  * The hatch overlay of one cell (T21, point 2): ink stripes over the
  * fill — diagonal for the occupied cell, cross-hatch for the gem and
@@ -2057,52 +2054,3 @@ private fun cellHatchModifier(visual: CellVisual, cellSize: Dp): Modifier {
         Modifier.background(stripeBrush(reverse = false))
     }
 }
-
-@Composable
-private fun PreviewSurface(gameState: GameState) {
-    BlockGridTheme {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            GameScreen(
-                gameState = gameState,
-                selectedSlot = NO_SELECTION,
-                selectedAnchor = null,
-                dragAnchor = null,
-                rejection = null,
-                onSlotTap = {},
-                onCellTap = { _, _ -> },
-                onDragAnchorChange = {},
-                onDragRelease = {},
-                onDragAbort = {},
-                onRestart = {},
-            )
-        }
-    }
-}
-
-/** Empty board: the initial state of a session with the seed 0. */
-@Composable
-@Preview
-fun PreviewEmptyBoard() {
-    PreviewSurface(newGame(0L))
-}
-
-/** Board with a cross: a reproducible occupancy fixture (no catalog cross). */
-@Composable
-@Preview
-fun PreviewCrossBoard() {
-    val cross = Board.of(
-        listOf(
-            Cell(3, 3), Cell(2, 3), Cell(4, 3), Cell(3, 2), Cell(3, 4),
-        ),
-    )
-    PreviewSurface(newGame(0L).copy(board = cross))
-}
-
-/** Finished game: the terminal phase of Free mode (docs/RULES.md step 4). */
-@Composable
-@Preview
-fun PreviewFinishedGame() {
-    PreviewSurface(newGame(0L).copy(phase = GamePhase.LOST))
-}
-
-// endregion
