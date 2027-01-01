@@ -3,6 +3,10 @@ package dev.javiyt.blockgridrivals.app.duel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothDeviceList
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransport
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransportListener
+import dev.javiyt.blockgridrivals.app.duel.channel.StreamDuelChannel
 import dev.javiyt.blockgridrivals.app.duel.lan.LanDuelChannel
 import dev.javiyt.blockgridrivals.app.duel.lan.LanTransport
 import dev.javiyt.blockgridrivals.app.duel.lan.LanTransportListener
@@ -73,6 +77,17 @@ internal const val REASON_INVALID_ADDRESS: String = "invalid-address"
  * transport the T32 behaviour is untouched — the tests keep injecting
  * a [DuelChannelSource] with a simulated channel.
  *
+ * T36 (docs/tasks/T36.md, issue #36) adds the classic Bluetooth
+ * transport: the optional [bluetoothTransport] seam (paired devices +
+ * secure RFCOMM over the system link). [createRoomBluetooth] hosts the
+ * room on the fixed service UUID, [joinRoomBluetooth] connects to one
+ * paired device and [openBluetoothDevicePicker] lists them; the
+ * in-person pair confirmation publishes [DuelRoomUiState.BluetoothPairing]
+ * and every failure reuses [DuelRoomUiState.ConnectionFailed] (AC-2).
+ * The session is built in this ViewModel — never in the transport —
+ * and the channel handed over is the same [dev.javiyt.blockgridrivals.
+ * duel.DuelChannel] the LAN path uses (issue #36 point 2).
+ *
  * Second-ViewModel precedent: [dev.javiyt.blockgridrivals.app.TutorialViewModel]
  * (constructor injection, its own Factory).
  */
@@ -97,11 +112,19 @@ class DuelRoomViewModel(
      * clock and a manual [DuelRecoveryTicker].
      */
     private val recoveryClock: DuelClock? = null,
+    /**
+     * The Bluetooth transport of T36 (#36): `null` keeps the LAN-only
+     * behaviour (the T32/T33 tests keep compiling unchanged);
+     * production injects the paired-devices + RFCOMM adapter. The
+     * callbacks arrive on transport threads — every room mutation runs
+     * under [roomLock].
+     */
+    private val bluetoothTransport: BluetoothTransport? = null,
     /** The 3 s / 10 s / 30 s recovery limits (only consulted with a clock). */
     private val recoveryLimits: DuelRecoveryLimits = DuelRecoveryLimits(),
     /** The injectable recovery ticker seam (D7); defaults to the scope-based ticker. */
     recoveryTicker: DuelRecoveryTicker? = null,
-) : ViewModel(), LanTransportListener {
+) : ViewModel(), LanTransportListener, BluetoothTransportListener {
 
     /** The countdown seam (D6): manual in tests, scope-based in production. */
     private val countdown: DuelCountdown = countdown ?: CoroutineDuelCountdown(viewModelScope)
@@ -122,10 +145,20 @@ class DuelRoomViewModel(
 
     /**
      * True when the room runs over the LAN transport (T33, issue
-     * #33). The screen drives the pump loop only for a LAN room; the
-     * T32 tests keep the manual, deterministic pump (decision D6).
+     * #33). The screen drives the pump loop only for a transport room;
+     * the T32 tests keep the manual, deterministic pump (decision D6).
      */
     val lanBacked: Boolean = lanTransport != null
+
+    /**
+     * True when the Bluetooth transport of T36 (issue #36) is present:
+     * the screen renders the transport selector and the pump loop
+     * covers the Bluetooth rooms too.
+     */
+    val bluetoothBacked: Boolean = bluetoothTransport != null
+
+    /** True when any real transport is present (the pump-loop gate). */
+    val transportBacked: Boolean get() = lanBacked || bluetoothBacked
 
     /**
      * The live session, exposed for the board render (its immutable
@@ -163,11 +196,15 @@ class DuelRoomViewModel(
     /** True while a LAN room is open (hosting, discovering or pairing). */
     private var lanActive = false
 
+    /** True while a Bluetooth room is open (T36: hosting, joining or pairing). */
+    private var bluetoothActive = false
+
     /** The pinned host proposal, held until the pairing delivers the channel. */
     private var pendingHostSpec: ChallengeSpec? = null
 
     init {
         lanTransport?.setListener(this)
+        bluetoothTransport?.setListener(this)
     }
 
     // ----------------------------------------------------------------
@@ -198,6 +235,7 @@ class DuelRoomViewModel(
                 releaseRoom()
                 pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
                 lanActive = true
+                bluetoothActive = false // the transports stay independent (issue #36)
                 publish(DuelRoomUiState.PreparingRoom)
             }
             transport.host()
@@ -248,6 +286,7 @@ class DuelRoomViewModel(
             synchronized(roomLock) {
                 releaseRoom()
                 lanActive = true
+                bluetoothActive = false // the transports stay independent (issue #36)
                 publish(DuelRoomUiState.Discovering(discoveryBlocked = false))
             }
             transport.discover()
@@ -295,6 +334,7 @@ class DuelRoomViewModel(
         synchronized(roomLock) {
             releaseRoom()
             lanActive = true
+            bluetoothActive = false // the transports stay independent (issue #36)
             publish(DuelRoomUiState.PreparingRoom)
         }
         transport.joinManual(address)
@@ -324,6 +364,137 @@ class DuelRoomViewModel(
             lanActive = false
             publish(DuelRoomUiState.ConnectionFailed(RoomPairing.REASON_PAIRING_REJECTED))
         }
+    }
+
+    // ----------------------------------------------------------------
+    // T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth room.
+    // Two phones **previously paired** in Android settings play over
+    // secure RFCOMM with the fixed service UUID — no scanning, no BLE,
+    // no silent pairing (out-of-scope clause). The session is built
+    // here, never in the transport, and the channel is the same
+    // [dev.javiyt.blockgridrivals.duel.DuelChannel] the LAN path uses.
+    // ----------------------------------------------------------------
+
+    /**
+     * Lists the paired devices for the picker (issue #36 point 1):
+     * publishes [DuelRoomUiState.SelectingBluetoothDevice] — with
+     * [DuelRoomUiState.SelectingBluetoothDevice.empty] when no phone
+     * is paired yet (the panel explains how to pair from Settings).
+     * A blocked radio or a denied permission publishes the recoverable
+     * [DuelRoomUiState.ConnectionFailed] (AC-2: never a dead end).
+     *
+     * @return true when the picker is reachable; false when no
+     *   [bluetoothTransport] is present.
+     */
+    fun openBluetoothDevicePicker(): Boolean {
+        val transport = bluetoothTransport ?: return false
+        val list: BluetoothDeviceList = transport.pairedDevices()
+        val blocked = list.blocked
+        if (blocked != null) {
+            synchronized(roomLock) {
+                releaseRoom()
+                bluetoothActive = false
+                publish(DuelRoomUiState.ConnectionFailed(blocked))
+            }
+            return false
+        }
+        synchronized(roomLock) {
+            releaseRoom()
+            bluetoothActive = false
+            publish(
+                DuelRoomUiState.SelectingBluetoothDevice(
+                    devices = list.devices,
+                    empty = list.devices.isEmpty(),
+                ),
+            )
+        }
+        return true
+    }
+
+    /**
+     * Hosts the room over Bluetooth (issue #36 point 2): the phone
+     * listens on the fixed RFCOMM service and awaits one paired rival
+     * ([DuelRoomUiState.BluetoothHosting]). The level — and therefore
+     * the proposal — is pinned at creation (decision D4).
+     *
+     * @return false when the level is unknown or no
+     *   [bluetoothTransport] is present; the state never changes on
+     *   failure.
+     */
+    fun createRoomBluetooth(levelId: String): Boolean {
+        val level = campaign.levels.firstOrNull { it.id == levelId } ?: return false
+        val transport = bluetoothTransport ?: return false
+        synchronized(roomLock) {
+            releaseRoom()
+            pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
+            bluetoothActive = true
+            lanActive = false // the transports stay independent (issue #36)
+            publish(DuelRoomUiState.PreparingRoom)
+        }
+        transport.host()
+        return true
+    }
+
+    /**
+     * Joins the room of the paired device [deviceName] (issue #36
+     * point 2: only already-linked devices; the system secure link
+     * protects the connection). The joiner bootstrap (D5) runs over
+     * the confirmed channel.
+     *
+     * @return false when no [bluetoothTransport] is present; the state
+     *   never changes on failure.
+     */
+    fun joinRoomBluetooth(deviceName: String): Boolean {
+        val transport = bluetoothTransport ?: return false
+        synchronized(roomLock) {
+            releaseRoom()
+            bluetoothActive = true
+            lanActive = false // the transports stay independent (issue #36)
+            publish(DuelRoomUiState.BluetoothJoining(deviceName))
+        }
+        transport.join(deviceName)
+        return true
+    }
+
+    /**
+     * Confirms the in-person pair (issue #36 point 2): the two phones
+     * compared the names of [DuelRoomUiState.BluetoothPairing] and
+     * they are the ones paired in Settings. The handshake continues on
+     * the transport thread; the room publishes the channel or a
+     * recoverable error.
+     */
+    fun confirmBluetoothPairing() {
+        bluetoothTransport?.confirmPairing()
+    }
+
+    /**
+     * Rejects the in-person pair (issue #36, AC-2): the attempt winds
+     * down — the sockets close and the room publishes the recoverable
+     * [DuelRoomUiState.ConnectionFailed] — never a dead end.
+     */
+    fun rejectBluetoothPairing() {
+        bluetoothTransport?.rejectPairing()
+        synchronized(roomLock) {
+            if (!bluetoothActive) return
+            bluetoothActive = false
+            publish(
+                DuelRoomUiState.ConnectionFailed(
+                    dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransportReasons.PAIRING_REJECTED,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Offers the system activation of the radio (issue #36 point 1:
+     * «check classic Bluetooth support and offer activation through the
+     * system»; the app never toggles the radio itself).
+     */
+    fun requestBluetoothEnable(): Boolean = bluetoothTransport?.requestRadioEnable() ?: false
+
+    /** Opens the system Bluetooth settings — the pairing explanation path. */
+    fun openBluetoothSettings() {
+        bluetoothTransport?.openRadioSettings()
     }
 
     // ----------------------------------------------------------------
@@ -424,39 +595,7 @@ class DuelRoomViewModel(
                 channel.close()
                 return
             }
-            val hostSpec = pendingHostSpec
-            if (hostSpec != null) {
-                // The host seat (A): the session is built with the
-                // paired channel; the room waits for the rival HELLO.
-                pendingHostSpec = null
-                session = DuelSession(
-                    spec = hostSpec,
-                    localPlayer = DuelPlayer.A,
-                    channel = channel,
-                    clock = recoveryClock,
-                    limits = recoveryLimits,
-                )
-                activeSpec = hostSpec
-                this.channel = channel
-                codec = DuelFrameCodec()
-                joiner = null
-                isHost = true
-                publish(DuelRoomUiState.WaitingForPeer)
-            } else {
-                // The joiner seat (B): the T32 bootstrap (D5) — the raw
-                // HELLO(v1) is written through the paired channel and
-                // the OFFER is awaited.
-                session = null
-                activeSpec = null
-                this.channel = channel
-                codec = DuelFrameCodec()
-                val duelJoiner = DuelJoiner(campaign)
-                joiner = duelJoiner
-                pendingAccept = null
-                isHost = false
-                duelJoiner.open(channel)
-                publish(DuelRoomUiState.Joining)
-            }
+            adoptRoomChannel(channel)
         }
     }
 
@@ -466,6 +605,96 @@ class DuelRoomViewModel(
 
     override fun onConnectionLost(reason: String) {
         failConnection(reason)
+    }
+
+    // ----------------------------------------------------------------
+    // T36 (issue #36): the Bluetooth transport callbacks. They arrive
+    // on transport threads; every room mutation runs under [roomLock]
+    // and every failure is a recoverable error (AC-2: never a dead
+    // end). The method names stay disjoint from the LAN listener's so
+    // both interfaces coexist in this class.
+    // ----------------------------------------------------------------
+
+    override fun onBluetoothHosting(deviceName: String) {
+        synchronized(roomLock) {
+            if (!bluetoothActive || pinned != null) return
+            publish(DuelRoomUiState.BluetoothHosting(deviceName))
+        }
+    }
+
+    override fun onBluetoothJoining(deviceName: String) {
+        synchronized(roomLock) {
+            if (!bluetoothActive || pinned != null) return
+            if (_uiState.value !is DuelRoomUiState.BluetoothJoining) {
+                publish(DuelRoomUiState.BluetoothJoining(deviceName))
+            }
+        }
+    }
+
+    override fun onBluetoothPairingReady(selfName: String, peerName: String) {
+        synchronized(roomLock) {
+            if (!bluetoothActive || pinned != null) return
+            publish(DuelRoomUiState.BluetoothPairing(selfName, peerName))
+        }
+    }
+
+    override fun onBluetoothRoomChannel(channel: StreamDuelChannel) {
+        synchronized(roomLock) {
+            if (!bluetoothActive || pinned != null) {
+                // The room ended while the pairing ran (exit, reject):
+                // the channel is released, never opened (AC-3).
+                channel.close()
+                return
+            }
+            adoptRoomChannel(channel)
+        }
+    }
+
+    override fun onBluetoothFailed(reason: String) {
+        failBluetoothConnection(reason)
+    }
+
+    /**
+     * Builds the session over a confirmed channel — the LAN and the
+     * Bluetooth transports share this path (issue #36 point 2: one
+     * room implementation, two transports). The host seat (A) keeps
+     * its pinned proposal; the joiner seat (B) runs the T32 bootstrap
+     * (D5) over the channel.
+     */
+    private fun adoptRoomChannel(channel: DuelChannel) {
+        val hostSpec = pendingHostSpec
+        if (hostSpec != null) {
+            // The host seat (A): the session is built with the
+            // paired channel; the room waits for the rival HELLO.
+            pendingHostSpec = null
+            session = DuelSession(
+                spec = hostSpec,
+                localPlayer = DuelPlayer.A,
+                channel = channel,
+                clock = recoveryClock,
+                limits = recoveryLimits,
+            )
+            activeSpec = hostSpec
+            this.channel = channel
+            codec = DuelFrameCodec()
+            joiner = null
+            isHost = true
+            publish(DuelRoomUiState.WaitingForPeer)
+        } else {
+            // The joiner seat (B): the T32 bootstrap (D5) — the raw
+            // HELLO(v1) is written through the paired channel and
+            // the OFFER is awaited.
+            session = null
+            activeSpec = null
+            this.channel = channel
+            codec = DuelFrameCodec()
+            val duelJoiner = DuelJoiner(campaign)
+            joiner = duelJoiner
+            pendingAccept = null
+            isHost = false
+            duelJoiner.open(channel)
+            publish(DuelRoomUiState.Joining)
+        }
     }
 
     /**
@@ -483,10 +712,42 @@ class DuelRoomViewModel(
             }
         }
         if (!shouldFail) return
-        lanTransport?.cancel()
+        cancelTransports()
         synchronized(roomLock) {
             publish(DuelRoomUiState.ConnectionFailed(reason))
         }
+    }
+
+    /**
+     * Ends a Bluetooth room before the session existed with the
+     * recoverable [DuelRoomUiState.ConnectionFailed] (issue #36 AC-2)
+     * and releases the transport: the RFCOMM sockets and the name gate
+     * close. A Bluetooth failure never touches the LAN path (issue
+     * #36: the transports stay independent).
+     */
+    private fun failBluetoothConnection(reason: String) {
+        val shouldFail = synchronized(roomLock) {
+            if (!bluetoothActive || pinned != null) false
+            else {
+                bluetoothActive = false
+                true
+            }
+        }
+        if (!shouldFail) return
+        cancelTransports()
+        synchronized(roomLock) {
+            publish(DuelRoomUiState.ConnectionFailed(reason))
+        }
+    }
+
+    /**
+     * Cancels every transport the room may hold (LAN and Bluetooth):
+     * idempotent, restartable and never holds a lock across a blocking
+     * call (the transport owns the cancellation).
+     */
+    private fun cancelTransports() {
+        lanTransport?.cancel()
+        bluetoothTransport?.cancel()
     }
 
     /**
@@ -582,14 +843,15 @@ class DuelRoomViewModel(
      */
     fun exitRoom() {
         val hadRoom = synchronized(roomLock) {
-            session != null || channel != null || joiner != null || lanActive
+            session != null || channel != null || joiner != null || lanActive || bluetoothActive
         }
         if (!hadRoom) return
         synchronized(roomLock) {
             lanActive = false
+            bluetoothActive = false
             releaseRoom()
         }
-        lanTransport?.cancel()
+        cancelTransports()
         synchronized(roomLock) {
             pinned = DuelRoomUiState.Closed
             publish(DuelRoomUiState.Closed)
@@ -605,10 +867,11 @@ class DuelRoomViewModel(
     fun recreate() {
         synchronized(roomLock) {
             lanActive = false
+            bluetoothActive = false
             releaseRoom()
             pinned = null
         }
-        lanTransport?.cancel()
+        cancelTransports()
         synchronized(roomLock) {
             publish(DuelRoomUiState.Lobby)
         }
@@ -1000,8 +1263,9 @@ class DuelRoomViewModel(
         // AC-3: «After closing, the room stops being announced». The
         // cancel releases the listener, the NSD registration, the
         // sockets and the watcher; it is idempotent and never holds a
-        // lock across a blocking call.
-        lanTransport?.cancel()
+        // lock across a blocking call. T36 (issue #36) releases the
+        // Bluetooth sockets on the same path.
+        cancelTransports()
     }
 
     /**
@@ -1159,6 +1423,8 @@ class DuelRoomViewModel(
         private val lanTransport: LanTransport? = null,
         /** T35 (issue #35): the recovery clock; `null` keeps the pre-T35 behaviour. */
         private val recoveryClock: DuelClock? = null,
+        /** T36 (issue #36): the Bluetooth transport; `null` keeps the LAN-only behaviour. */
+        private val bluetoothTransport: BluetoothTransport? = null,
     ) : ViewModelProvider.Factory {
 
         @Suppress("UNCHECKED_CAST")
@@ -1172,6 +1438,7 @@ class DuelRoomViewModel(
                 roundIdProvider = roundIdProvider,
                 lanTransport = lanTransport,
                 recoveryClock = recoveryClock,
+                bluetoothTransport = bluetoothTransport,
             ) as T
         }
     }

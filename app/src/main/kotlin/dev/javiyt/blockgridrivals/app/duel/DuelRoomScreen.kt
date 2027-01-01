@@ -31,6 +31,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.javiyt.blockgridrivals.R
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransportReasons
 import dev.javiyt.blockgridrivals.app.BoardGrid
 import dev.javiyt.blockgridrivals.app.BoardPreview
 import dev.javiyt.blockgridrivals.app.NO_SELECTION
@@ -72,21 +74,39 @@ import kotlinx.coroutines.delay
  * the room pump from a bounded loop while a LAN room is open (the
  * channel read is non-blocking; the wait stays off the interactive
  * path). The T32 states keep their panels untouched.
+ *
+ * T36 (docs/tasks/T36.md, issue #36) adds the classic Bluetooth
+ * panels — the paired-device picker with its empty-state pairing
+ * explanation, the hosting/joining panels, the in-person name pair
+ * confirmation and the transport selector in the lobby — and extends
+ * the pump loop to every transport room. The `BLUETOOTH_CONNECT`
+ * runtime prompt (API ≥ 31 only) runs **when the user selects the
+ * Bluetooth duel mode**, through the optional
+ * [bluetoothPermissionRequest] gate (MainActivity owns the launcher);
+ * without it the picker is opened directly (the instrumented tests).
  */
 @Composable
 fun DuelRoomScreen(
     viewModel: DuelRoomViewModel,
     /** Leaves the room: the caller releases it and returns to Home (AC-3b, AC-7). */
     onExit: () -> Unit,
+    /**
+     * The `BLUETOOTH_CONNECT` runtime-permission gate of T36 (issue
+     * #36 point 1): invoked when the user picks the Bluetooth join
+     * path; production injects the Activity launcher (API ≥ 31 only),
+     * the tests and the LAN-only rooms leave it `null`.
+     */
+    bluetoothPermissionRequest: BluetoothPermissionRequest? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
     // T33 (issue #33): the LAN channel is socket-backed; the pump loop
-    // drains it off the interactive path. The loop only runs for a LAN
-    // room — the T32 tests pump manually and keep the deterministic
-    // behaviour (decision D6).
+    // drains it off the interactive path. The loop only runs for a
+    // transport room — the T32 tests pump manually and keep the
+    // deterministic behaviour (decision D6). T36 (issue #36) extends
+    // the loop to the Bluetooth rooms: the same non-blocking read.
     LaunchedEffect(viewModel) {
-        if (viewModel.lanBacked) {
+        if (viewModel.transportBacked) {
             while (true) {
                 viewModel.pump()
                 delay(DUEL_LAN_PUMP_INTERVAL_MS)
@@ -100,7 +120,7 @@ fun DuelRoomScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (val current = state) {
-            is DuelRoomUiState.Lobby -> LobbyPanel(viewModel)
+            is DuelRoomUiState.Lobby -> LobbyPanel(viewModel, bluetoothPermissionRequest)
 
             is DuelRoomUiState.WaitingForPeer -> InfoPanel(
                 tag = "duel_waiting",
@@ -195,6 +215,40 @@ fun DuelRoomScreen(
                 reason = current.reason,
                 onRetry = viewModel::recreate,
                 onExit = onExit,
+                // T36 (issue #36 point 1): a radio-off failure offers
+                // the system activation — the app never toggles the
+                // radio itself.
+                onOpenBluetoothSettings =
+                    if (current.reason == BluetoothTransportReasons.RADIO_OFF) {
+                        { viewModel.openBluetoothSettings() }
+                    } else {
+                        null
+                    },
+            )
+
+            // T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth
+            // panels — paired-device picker, hosting, joining and the
+            // in-person name pair confirmation.
+            is DuelRoomUiState.SelectingBluetoothDevice -> SelectingBluetoothDevicePanel(
+                state = current,
+                onJoinDevice = { viewModel.joinRoomBluetooth(it) },
+                onBack = viewModel::recreate,
+            )
+
+            is DuelRoomUiState.BluetoothHosting -> BluetoothHostingPanel(
+                state = current,
+                onCancel = onExit,
+            )
+
+            is DuelRoomUiState.BluetoothJoining -> BluetoothJoiningPanel(
+                state = current,
+                onCancel = onExit,
+            )
+
+            is DuelRoomUiState.BluetoothPairing -> BluetoothPairingPanel(
+                state = current,
+                onConfirm = { viewModel.confirmBluetoothPairing() },
+                onReject = { viewModel.rejectBluetoothPairing() },
             )
         }
     }
@@ -208,7 +262,10 @@ private const val DUEL_LAN_PUMP_INTERVAL_MS: Long = 50L
 // ------------------------------------------------------------------
 
 @Composable
-private fun ColumnScope.LobbyPanel(viewModel: DuelRoomViewModel) {
+private fun ColumnScope.LobbyPanel(
+    viewModel: DuelRoomViewModel,
+    bluetoothPermissionRequest: BluetoothPermissionRequest?,
+) {
     // The selection is transient view state (docs/ARCHITECTURE.md):
     // the first catalog level starts selected, the tap changes it and
     // «Create room» pins it (decision D4 — the proposal is immutable
@@ -216,11 +273,41 @@ private fun ColumnScope.LobbyPanel(viewModel: DuelRoomViewModel) {
     var selectedLevelId by remember {
         mutableStateOf(viewModel.campaign.levels.firstOrNull()?.id)
     }
+
+    // T36 (issue #36): the transport selector — the lobby plays over
+    // the LAN by default; the Bluetooth entry lists the paired
+    // devices. The selector only renders when a Bluetooth transport
+    // is present (the T32/T33 tests keep the LAN-only lobby).
+    var useBluetooth by remember { mutableStateOf(false) }
     Text(
         text = stringResource(R.string.duel_lobby_title),
         style = MaterialTheme.typography.headlineSmall,
         modifier = Modifier.testTag("duel_lobby_title"),
     )
+    if (viewModel.bluetoothBacked) {
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { useBluetooth = false },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("duel_transport_lan"),
+            ) {
+                Text(text = stringResource(R.string.duel_transport_lan))
+            }
+            Button(
+                onClick = { useBluetooth = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("duel_transport_bluetooth"),
+            ) {
+                Text(text = stringResource(R.string.duel_transport_bluetooth))
+            }
+        }
+    }
     Spacer(Modifier.height(12.dp))
     Column(
         modifier = Modifier
@@ -261,7 +348,12 @@ private fun ColumnScope.LobbyPanel(viewModel: DuelRoomViewModel) {
     Button(
         onClick = {
             val levelId = selectedLevelId
-            if (levelId != null) viewModel.createRoom(levelId)
+            if (levelId != null) {
+                // T36 (issue #36): the Bluetooth host listens on the
+                // fixed service UUID; the LAN path is untouched.
+                if (useBluetooth) viewModel.createRoomBluetooth(levelId)
+                else viewModel.createRoom(levelId)
+            }
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -271,7 +363,24 @@ private fun ColumnScope.LobbyPanel(viewModel: DuelRoomViewModel) {
     }
     Spacer(Modifier.height(8.dp))
     Button(
-        onClick = { viewModel.joinRoom() },
+        onClick = {
+            if (!useBluetooth) {
+                viewModel.joinRoom()
+                return@Button
+            }
+            // T36 (issue #36 point 1): the BLUETOOTH_CONNECT prompt
+            // (API ≥ 31 only) runs **now** — when the user selects the
+            // Bluetooth duel mode — never before; the picker opens only
+            // with the permission granted.
+            val request = bluetoothPermissionRequest
+            if (request == null) {
+                viewModel.openBluetoothDevicePicker()
+            } else {
+                request.request { granted ->
+                    if (granted) viewModel.openBluetoothDevicePicker()
+                }
+            }
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("duel_join"),
@@ -994,12 +1103,17 @@ private fun ColumnScope.VerifyingPairingPanel(
  * The recoverable connection failure (issue #33, AC-2): the reason,
  * the explanation and the two ways out — retry or Home. The failure
  * never blocks the app: a dead end is a protocol bug, not a state.
+ * T36 (issue #36, AC-2) reuses this panel for the Bluetooth reasons;
+ * a `radio-off` failure additionally offers the system activation
+ * ([onOpenBluetoothSettings]) — the app never toggles the radio
+ * itself (issue #36 point 1).
  */
 @Composable
 private fun ColumnScope.ConnectionFailedPanel(
     reason: String,
     onRetry: () -> Unit,
     onExit: () -> Unit,
+    onOpenBluetoothSettings: (() -> Unit)? = null,
 ) {
     Text(
         text = stringResource(R.string.duel_connection_failed),
@@ -1025,6 +1139,17 @@ private fun ColumnScope.ConnectionFailedPanel(
     ) {
         Text(text = stringResource(R.string.duel_try_again))
     }
+    if (onOpenBluetoothSettings != null) {
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = onOpenBluetoothSettings,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("duel_bt_open_settings"),
+        ) {
+            Text(text = stringResource(R.string.duel_bt_open_settings))
+        }
+    }
     Spacer(Modifier.height(8.dp))
     Button(
         onClick = onExit,
@@ -1033,5 +1158,186 @@ private fun ColumnScope.ConnectionFailedPanel(
             .testTag("duel_home"),
     ) {
         Text(text = stringResource(R.string.duel_home))
+    }
+}
+
+// ------------------------------------------------------------------
+// T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth panels.
+// Two phones **previously paired** in Android settings play over
+// secure RFCOMM with the fixed service UUID — no scanning, no BLE,
+// no silent pairing (out-of-scope clause). Every failure reuses the
+// recoverable ConnectionFailed panel (AC-2).
+// ------------------------------------------------------------------
+
+/**
+ * The paired-device picker (issue #36 point 1): only devices already
+ * paired in the system appear. An empty list explains how to pair
+ * from Settings; the names are in-memory only — no persistent
+ * identifier is ever recorded (issue #36 point 3).
+ */
+@Composable
+private fun ColumnScope.SelectingBluetoothDevicePanel(
+    state: DuelRoomUiState.SelectingBluetoothDevice,
+    onJoinDevice: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_bt_select_device),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_bt_select_device"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_bt_select_device_explanation),
+        modifier = Modifier.testTag("duel_bt_select_device_explanation"),
+    )
+    if (state.empty) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.duel_bt_no_devices),
+            modifier = Modifier.testTag("duel_bt_no_devices"),
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        state.devices.forEachIndexed { index, name ->
+            Button(
+                onClick = { onJoinDevice(name) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("duel_bt_device_$index"),
+            ) {
+                Text(text = name)
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onBack,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
+    }
+}
+
+/**
+ * The host room is open over Bluetooth (issue #36 point 2): the phone
+ * listens on the fixed RFCOMM service and waits for one paired rival.
+ * [DuelRoomUiState.BluetoothHosting.deviceName] is this phone's own
+ * name, shown for the in-person pair comparison.
+ */
+@Composable
+private fun ColumnScope.BluetoothHostingPanel(
+    state: DuelRoomUiState.BluetoothHosting,
+    onCancel: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_bt_hosting),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_bt_hosting"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_bt_hosting_explanation, state.deviceName),
+        modifier = Modifier.testTag("duel_bt_hosting_explanation"),
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onCancel,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
+    }
+}
+
+/**
+ * The joiner is connecting to the paired device (issue #36 point 2:
+ * only already-linked devices; the system secure link protects the
+ * connection — the app adds no certificates of its own).
+ */
+@Composable
+private fun ColumnScope.BluetoothJoiningPanel(
+    state: DuelRoomUiState.BluetoothJoining,
+    onCancel: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_bt_joining, state.deviceName),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_bt_joining"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_bt_joining_explanation),
+        modifier = Modifier.testTag("duel_bt_joining_explanation"),
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onCancel,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
+    }
+}
+
+/**
+ * The in-person pair confirmation (issue #36 point 2): both phones
+ * publish their names and the seats confirm only when they are the
+ * ones paired in Android settings. Rejecting or timing out is a
+ * recoverable error (AC-2), never a dead end.
+ */
+@Composable
+private fun ColumnScope.BluetoothPairingPanel(
+    state: DuelRoomUiState.BluetoothPairing,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_bt_pairing),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_bt_pairing"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_bt_pairing_explanation),
+        modifier = Modifier.testTag("duel_bt_pairing_explanation"),
+    )
+    Spacer(Modifier.height(12.dp))
+    Text(
+        text = stringResource(R.string.duel_bt_self_name, state.selfName),
+        modifier = Modifier.testTag("duel_bt_self_name"),
+    )
+    Text(
+        text = stringResource(R.string.duel_bt_peer_name, state.peerName),
+        modifier = Modifier.testTag("duel_bt_peer_name"),
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onConfirm,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_bt_confirm_pairing"),
+    ) {
+        Text(text = stringResource(R.string.duel_bt_confirm_pairing))
+    }
+    Spacer(Modifier.height(8.dp))
+    Button(
+        onClick = onReject,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_bt_reject_pairing"),
+    ) {
+        Text(text = stringResource(R.string.duel_bt_reject_pairing))
     }
 }

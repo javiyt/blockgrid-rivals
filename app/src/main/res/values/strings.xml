@@ -290,6 +290,29 @@
     <string name="duel_connection_failed">Connection failed</string>
     <string name="duel_connection_failed_explanation">The room could not connect. Check the WiFi network and try again.</string>
     <string name="duel_try_again">Try again</string>
+    <!-- T36 (docs/tasks/T36.md, issue #36): the duel over classic
+         Bluetooth — two phones previously paired in Android settings
+         play over secure RFCOMM with the fixed service UUID. No
+         scanning, no BLE, no silent pairing (out-of-scope clause);
+         the names are in-memory only, never recorded (point 3).
+         English follows the repo convention documented at the top of
+         this file (pending localization decision). -->
+    <string name="duel_transport_lan">WiFi</string>
+    <string name="duel_transport_bluetooth">Bluetooth</string>
+    <string name="duel_bt_select_device">Choose a paired phone</string>
+    <string name="duel_bt_select_device_explanation">Only phones already paired in Android settings appear here.</string>
+    <string name="duel_bt_no_devices">No paired phones found. Pair the two phones in Android settings (Bluetooth) and try again.</string>
+    <string name="duel_bt_hosting">Waiting for a paired phone</string>
+    <string name="duel_bt_hosting_explanation">This phone (%1$s) listens for a paired rival over Bluetooth.</string>
+    <string name="duel_bt_joining">Connecting to %1$s</string>
+    <string name="duel_bt_joining_explanation">Opening the Bluetooth duel with the paired phone.</string>
+    <string name="duel_bt_pairing">Verify the Bluetooth pair</string>
+    <string name="duel_bt_pairing_explanation">Both phones show their names. Confirm only if they match the phones you paired.</string>
+    <string name="duel_bt_self_name">This phone: %1$s</string>
+    <string name="duel_bt_peer_name">Other phone: %1$s</string>
+    <string name="duel_bt_confirm_pairing">These are the phones</string>
+    <string name="duel_bt_reject_pairing">Wrong phones</string>
+    <string name="duel_bt_open_settings">Open Bluetooth settings</string>
     <!-- T34 (docs/tasks/T34.md, issue #34): the simultaneous round and
          the result. Every score text is derived from the verified
          mirrors (docs/DUELS.md: «without trusting sent points»); the
