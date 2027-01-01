@@ -46,6 +46,8 @@ The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. `loca
 
 To install on a device or emulator: `./gradlew :app:installDebug` (requires ADB and a connected device).
 
+For a one-shot manual test loop there is `./gradlew :app:runOnEmulator`: it compiles the debug APK, boots an emulator if none is running (first AVD whose system image is installed; override with `-Pavd=<name>`), installs the APK and launches the app. If an emulator or a physical device is already connected it installs onto it directly. It is a local convenience task and is never invoked by `scripts/check.sh` or CI.
+
 ## Verification and CI
 
 The reproducible verification lives in `scripts/check.sh`: it runs the JVM tests of the three modules (`:engine:test`, `:duel:test`, `:app:testDebugUnitTest`), the debug lint and the debug APK build, and fails at the first error. The `Android CI` workflow runs that same script, so local and CI share a single task list. The `:duel` module holds the shared challenge and the victory rules of the local duel (docs/tasks/T29.md, [docs/DUELS.md](docs/DUELS.md)); its tests can also run alone with `./gradlew :duel:test` and need no Android SDK.
