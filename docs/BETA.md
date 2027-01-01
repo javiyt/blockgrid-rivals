@@ -21,7 +21,7 @@ Variante instalable para prueba local con datos aislados del build de desarrollo
 ## Requisitos previos
 
 1. **JDK 21** (OpenJDK; probado con 21.0.13)
-2. **Android SDK** (android-34, build-tools 34.0.0)
+2. **Android SDK** (android-37.1, build-tools 36.0.0)
 3. **Clave de test local** fuera de Git (ver sección «Creación de la clave de test»)
 
 ## Creación de la clave de test

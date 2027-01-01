@@ -33,7 +33,10 @@ val syncCampaignAsset = tasks.register<Copy>("syncCampaignAsset") {
 
 android {
     namespace = "dev.javiyt.blockgridrivals"
+    // Compose BOM 2026.12.00 (Compose UI 1.13.1) requires compileSdk >= 37.1;
+    // AGP 9's compileSdkMinor selects the minor platform (android-37.1).
     compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdkMinor = libs.versions.compileSdkMinor.get().toInt()
 
     defaultConfig {
         applicationId = "dev.javiyt.blockgridrivals"

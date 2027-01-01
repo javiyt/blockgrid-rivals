@@ -1,8 +1,8 @@
 # Version catalog (single source of truth).
 # Stable versions currently compiled (see docs/ARCHITECTURE.md):
-#   JDK 21 · Gradle 9.9.4 (wrapper) · AGP 9.5.3 · Kotlin 2.5.0 · Compose BOM 2024.06.00
+#   JDK 21 · Gradle 9.9.4 (wrapper) · AGP 9.5.3 · Kotlin 2.5.0 · Compose BOM 2026.12.00
 #   (Compose Compiler ships with Kotlin via org.jetbrains.kotlin.plugin.compose) ·
-#   compileSdk/targetSdk 34 · minSdk 26 · build-tools 36.0.0 (AGP 9.5 default)
+#   compileSdk 37.1 (minor 1) · targetSdk 34 · minSdk 26 · build-tools 36.0.0 (AGP 9.5 default)
 #
 # AGP 9.5 requires Gradle >= 9.6.0 and build-tools >= 36.0.0; the AGP 8.x line
 # is incompatible with Gradle >= 9.6 (removed InternalProblems API), so AGP and
@@ -13,7 +13,12 @@
 [versions]
 agp = "9.5.3"
 kotlin = "2.5.0"
-compileSdk = "34"
+# Compose BOM 2026.12.00 (Compose UI 1.13.1) requires compileSdk >= 37.1;
+# the minor SDK level is declared via AGP 9's compileSdkMinor (platform
+# package "platforms;android-37.1"). targetSdk stays at 34: raising
+# compileSdk does not opt the app into new runtime behavior.
+compileSdk = "37"
+compileSdkMinor = "1"
 minSdk = "26"
 targetSdk = "34"
 composeBom = "2026.12.00"

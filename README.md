@@ -14,8 +14,8 @@ Stable versions actually built (kept in `gradle/libs.versions.toml` and `gradle/
 | Gradle (official wrapper) | 9.9.4 |
 | AGP | 9.5.3 |
 | Kotlin | 2.5.0 (Compose Compiler ships with Kotlin) |
-| Compose BOM | 2024.06.00 |
-| compileSdk / targetSdk | 34 / 34 |
+| Compose BOM | 2026.12.00 |
+| compileSdk / targetSdk | 37.1 / 34 |
 | minSdk | 26 |
 | build-tools | 36.0.0 |
 
@@ -27,7 +27,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 brew install --cask android-commandlinetools
 export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;36.0.0"
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-37.1" "build-tools;36.0.0"
 ```
 
 Alternative: Android Studio installs the SDK and accepts licenses from its interface. Android Studio is not needed to build nor to run tests.
@@ -62,7 +62,7 @@ The workflow is triggered on every `pull_request` and on every `push` to `main`,
 
 **Environment failure versus code failure**:
 
-- `SDK location not found` or «Failed to find target with hash string 'android-34'»: the Android SDK is missing. Install `platforms;android-34` and `build-tools;34.0.0` (previous section) or define `ANDROID_HOME`/`local.properties` with `sdk.dir=...`.
+- `SDK location not found` or «Failed to find target with hash string 'android-37.1'»: the Android SDK is missing. Install `platforms;android-37.1` and `build-tools;36.0.0` (previous section) or define `ANDROID_HOME`/`local.properties` with `sdk.dir=...`.
 - Toolchain errors («Could not determine java version», «Inconsistent JVM-target compatibility»): the active JDK is not 21. Export `JAVA_HOME` pointing to an OpenJDK 21.
 - `Could not resolve ...` or very slow downloads: network or repository problem on the first run; in CI the Gradle cache avoids repeating the downloads.
 - Failures with a trace over source code (test assertions, lint rules): these are code failures; fix the code, not the environment.
