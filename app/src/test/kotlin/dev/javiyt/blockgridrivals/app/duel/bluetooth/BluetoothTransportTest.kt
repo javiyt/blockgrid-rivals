@@ -467,14 +467,25 @@ class BluetoothTransportTest {
         override fun listen(): RfcommServer {
             serverLive = true
             return object : RfcommServer {
+                // Per-instance liveness: a closed server stops polling
+                // even if a newer server has already set serverLive
+                // back to true. Without this flag, a cancelled server
+                // still inside inbox.poll could steal the next
+                // connection from the restarted server and close it
+                // (CI-only flake: the window is the 5ms poll).
+                @Volatile
+                var closed = false
+                    private set
+
                 override fun accept(): RfcommSocket {
-                    while (serverLive) {
+                    while (!closed && serverLive) {
                         inbox.poll(5, TimeUnit.MILLISECONDS)?.let { return it }
                     }
                     throw IOException("the server closed")
                 }
 
                 override fun close() {
+                    closed = true
                     serverLive = false
                 }
             }
