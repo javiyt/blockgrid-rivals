@@ -1,24 +1,50 @@
 package dev.javiyt.blockgridrivals.app.duel
 
+import dev.javiyt.blockgridrivals.app.CampaignProgressStore
+import dev.javiyt.blockgridrivals.app.GameIntent
+import dev.javiyt.blockgridrivals.app.GameViewModel
+import dev.javiyt.blockgridrivals.app.SeedSource
+import dev.javiyt.blockgridrivals.app.save.DataStoreGameSaveStore
+import dev.javiyt.blockgridrivals.app.save.GameSaveStore
+import dev.javiyt.blockgridrivals.app.save.LoadResult
+import dev.javiyt.blockgridrivals.app.save.SaveDocument
+import dev.javiyt.blockgridrivals.app.save.SaveOutcome
+import dev.javiyt.blockgridrivals.app.save.SaveState
 import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
 import dev.javiyt.blockgridrivals.duel.DuelFrameCodec
 import dev.javiyt.blockgridrivals.duel.DuelMessage
 import dev.javiyt.blockgridrivals.duel.DuelMessageCodec
+import dev.javiyt.blockgridrivals.duel.DuelOutcome
 import dev.javiyt.blockgridrivals.duel.DuelPlayer
+import dev.javiyt.blockgridrivals.duel.DuelReason
 import dev.javiyt.blockgridrivals.duel.DuelSession
 import dev.javiyt.blockgridrivals.duel.DuelSessionPhase
 import dev.javiyt.blockgridrivals.duel.InMemoryDuelChannel
+import dev.javiyt.blockgridrivals.engine.Anchor
+import dev.javiyt.blockgridrivals.engine.Board
+import dev.javiyt.blockgridrivals.engine.EndReason
+import dev.javiyt.blockgridrivals.engine.PlayAction
+import dev.javiyt.blockgridrivals.engine.PlayResult
 import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLevel
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 import dev.javiyt.blockgridrivals.engine.campaign.parseCampaign
+import dev.javiyt.blockgridrivals.engine.play
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * The room regressions of docs/tasks/T32.md (issue #32) on the JVM:
@@ -40,6 +66,10 @@ import org.junit.Test
  * changes»).
  */
 class DuelRoomViewModelTest {
+
+    @Rule
+    @JvmField
+    val temporaryFolder = TemporaryFolder()
 
     // ----------------------------------------------------------------
     // AC-2: the six room states, each with its observable outcome.
@@ -348,8 +378,373 @@ class DuelRoomViewModelTest {
         countdown.tick(1)
         assertEquals(DuelRoomUiState.Countdown(1), host.uiState.value)
         countdown.finish()
-        assertEquals(DuelRoomUiState.Running, host.uiState.value)
+        // T34: Running carries the derived scores — before any move
+        // both boards are at zero points, lines and gems.
+        assertEquals(DuelRoomUiState.Running(0, 0, 0, 0, 0, 0), host.uiState.value)
         assertEquals(1, countdown.startCount)
+    }
+
+    // ----------------------------------------------------------------
+    // T34 (docs/tasks/T34.md): the simultaneous round — the derived
+    // play states, the FINISH gate, the deduplicated events and the
+    // result data. Every score is derived from the verified mirrors;
+    // no test trusts a sent point (docs/DUELS.md: «without trusting
+    // sent points»).
+    // ----------------------------------------------------------------
+
+    @Test
+    fun playSimultaneousL01ConvergesToSameWinner() {
+        val (hostEndpoint, joinerEndpoint) = InMemoryDuelChannel.createPair()
+        val hostCountdown = ManualCountdown()
+        val joinerCountdown = ManualCountdown()
+        val host = room(hostEndpoint, hostCountdown)
+        val joiner = room(joinerEndpoint, joinerCountdown)
+        host.createRoom("L01")
+        joiner.joinRoom() // the joiner writes the raw HELLO(v1) (D5.1)
+        host.pump() // HELLO ⇒ ACCEPT + PROPOSING
+        host.propose() // the immutable OFFER of L01
+        joiner.pump() // ACCEPT + OFFER ⇒ the joiner session + READY
+        host.pump() // READY ⇒ PLAYING + the single START
+        joiner.pump() // START ⇒ PLAYING + the countdown
+        hostCountdown.finish()
+        joinerCountdown.finish()
+        assertTrue(host.uiState.value is DuelRoomUiState.Running)
+        assertTrue(joiner.uiState.value is DuelRoomUiState.Running)
+
+        // AC-1: the pair (14 points) and the square (16 points) both
+        // solve L01; the host plays the pair and finishes first.
+        assertTrue(host.placeMove(0, 0, 6))
+        assertTrue(joiner.placeMove(1, 0, 6))
+
+        // Whoever finishes waits (docs/DUELS.md): the own board froze
+        // with its derived score while the rival keeps playing; the
+        // rival's points are the MIRROR's, not a sent value.
+        val hostWaiting = host.uiState.value as DuelRoomUiState.WaitingForRival
+        assertEquals(14L, hostWaiting.ownPoints)
+        assertEquals(1, hostWaiting.ownLines)
+        assertEquals(0, hostWaiting.ownGems)
+        assertEquals(0L, hostWaiting.rivalPoints) // the rival MOVE not applied yet
+        assertFalse(hostWaiting.finishPending)
+        val joinerWaiting = joiner.uiState.value as DuelRoomUiState.WaitingForRival
+        assertEquals(16L, joinerWaiting.ownPoints)
+        assertEquals(0L, joinerWaiting.rivalPoints)
+        assertFalse(joinerWaiting.finishPending)
+
+        // The events cross: each phone applies the rival's MOVE, the
+        // FINISH gate opens (both mirrored boards closed) and the
+        // canonical RESULT is compared on both seats.
+        repeat(8) {
+            host.pump()
+            joiner.pump()
+        }
+
+        val hostResult = host.uiState.value as DuelRoomUiState.Result
+        val joinerResult = joiner.uiState.value as DuelRoomUiState.Result
+        // AC-1: both phones point to the same participant — the rival
+        // with 16 wins over the host with 14 — even though the host
+        // finished first.
+        assertEquals(DuelPlayer.B, hostResult.winner)
+        assertEquals(DuelPlayer.B, joinerResult.winner)
+        assertEquals(DuelOutcome.VICTORY, hostResult.outcome)
+        assertEquals(DuelReason.HIGHER_SCORE, hostResult.reason)
+        assertEquals(14L, hostResult.ownPoints)
+        assertEquals(16L, hostResult.rivalPoints)
+        assertEquals(16L, joinerResult.ownPoints)
+        assertEquals(14L, joinerResult.rivalPoints)
+        assertEquals(1, hostResult.ownLines)
+        assertEquals(0, hostResult.ownGems)
+        assertTrue(hostResult.confirmed) // both phones compared the same result
+        assertTrue(joinerResult.confirmed)
+        assertFalse(hostResult.interrupted)
+        assertFalse(joinerResult.interrupted)
+    }
+
+    @Test
+    fun swappedSeatsKeepTheSameWinnerRule() {
+        // AC-3: swapping the roles keeps the winner rule — the seat
+        // with the higher score wins; both scores are recorded by
+        // both phones (the manual journey records them too).
+        val (hostEndpoint, joinerEndpoint) = InMemoryDuelChannel.createPair()
+        val hostCountdown = ManualCountdown()
+        val joinerCountdown = ManualCountdown()
+        val host = room(hostEndpoint, hostCountdown)
+        val joiner = room(joinerEndpoint, joinerCountdown)
+        host.createRoom("L01")
+        joiner.joinRoom()
+        host.pump()
+        host.propose()
+        joiner.pump()
+        host.pump()
+        joiner.pump()
+        hostCountdown.finish()
+        joinerCountdown.finish()
+
+        // The roles swapped: the host plays the square (16), the
+        // joiner plays the pair (14).
+        assertTrue(host.placeMove(1, 0, 6))
+        assertTrue(joiner.placeMove(0, 0, 6))
+        repeat(8) {
+            host.pump()
+            joiner.pump()
+        }
+
+        val hostResult = host.uiState.value as DuelRoomUiState.Result
+        val joinerResult = joiner.uiState.value as DuelRoomUiState.Result
+        assertEquals(DuelPlayer.A, hostResult.winner)
+        assertEquals(DuelPlayer.A, joinerResult.winner)
+        assertEquals(DuelReason.HIGHER_SCORE, hostResult.reason)
+        assertEquals(16L, hostResult.ownPoints)
+        assertEquals(14L, hostResult.rivalPoints)
+        assertEquals(14L, joinerResult.ownPoints)
+        assertEquals(16L, joinerResult.rivalPoints)
+        assertTrue(hostResult.confirmed)
+        assertTrue(joinerResult.confirmed)
+    }
+
+    @Test
+    fun finishShowsWaitingForRivalThenConfirmedResult() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, peer) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+
+        // The host solves L01 with the pair (14 points): the own board
+        // freezes and the room publishes the waiting state (AC-5).
+        assertTrue(host.placeMove(0, 0, 6))
+        val waiting = host.uiState.value as DuelRoomUiState.WaitingForRival
+        assertEquals(14L, waiting.ownPoints)
+        assertEquals(1, waiting.ownLines)
+        assertEquals(0L, waiting.rivalPoints)
+        assertFalse(waiting.finishPending)
+
+        // The FINISH gate (the empirical finding of T34): the peer
+        // receives the MOVE but NO FINISH while the mirrored rival
+        // board is unfinished — a premature FINISH would adjudicate
+        // the round against a 0-point rival (SOLVER_WINS 14-0,
+        // verified on the merged `:duel`).
+        val peerInbox = drain(peerEndpoint)
+        assertTrue(peerInbox.any { it is DuelMessage.Move })
+        assertFalse(
+            "no FINISH while the mirrored rival board is unfinished",
+            peerInbox.any { it is DuelMessage.Finish },
+        )
+        peerInbox.forEach { peer.onMessage(it) }
+
+        // The peer solves L01 with the square (16 points) and
+        // announces its own end.
+        assertNotNull(peer.playLocal(1, 0, 6))
+        assertEquals(EndReason.VICTORY, peer.mirror().state(DuelPlayer.B).endReason)
+        peer.sendFinish()
+
+        // The exchange: the host applies the rival's MOVE — both
+        // mirrored boards closed — announces its own end exactly
+        // once; each FINISH emits the canonical RESULT and each
+        // RESULT is compared and confirms.
+        host.pump()
+        peer.pump() // the host FINISH ⇒ the peer emits its RESULT
+        host.pump() // the peer FINISH ⇒ the host emits its RESULT
+        peer.pump() // the host RESULT ⇒ compared ⇒ confirmed
+        host.pump() // the peer RESULT ⇒ compared ⇒ confirmed
+
+        val result = host.uiState.value as DuelRoomUiState.Result
+        assertEquals(DuelPlayer.B, result.winner)
+        assertEquals(DuelReason.HIGHER_SCORE, result.reason)
+        assertEquals(14L, result.ownPoints)
+        assertEquals(16L, result.rivalPoints)
+        assertEquals(1, result.ownLines)
+        assertEquals(0, result.ownGems)
+        assertTrue(result.confirmed)
+        assertFalse(result.interrupted)
+        assertNotNull(peer.confirmedResult)
+        assertEquals(DuelPlayer.B, peer.confirmedResult!!.winner)
+    }
+
+    /**
+     * T34 AC-5: once the canonical RESULT was resolved and emitted
+     * but the peer's comparison has not arrived, the room publishes a
+     * PROVISIONAL result: the resolved scores are visible right away
+     * but never presented as confirmed until both fingerprints
+     * compare (docs/DUELS.md «compare the canonical result before
+     * presenting it as confirmed»). The confirmation then replaces it
+     * with the checked state.
+     */
+    @Test
+    fun provisionalResultBeforeConfirmationIsNotPresentedAsConfirmed() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, peer) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+
+        // Both boards close: the host's pair (14) and the peer's
+        // square (16).
+        assertTrue(host.placeMove(0, 0, 6))
+        assertNotNull(peer.playLocal(1, 0, 6))
+        peer.sendFinish()
+
+        // The host applies the rival's MOVE (both mirrored boards
+        // closed), announces its own end and emits its RESULT. The
+        // peer has not pumped yet: it still shows the waiting state.
+        host.pump()
+
+        val provisional = host.uiState.value as DuelRoomUiState.Result
+        assertFalse("a provisional result is never confirmed", provisional.confirmed)
+        assertFalse(provisional.interrupted)
+        assertEquals(DuelPlayer.B, provisional.winner)
+        assertEquals(DuelReason.HIGHER_SCORE, provisional.reason)
+        assertEquals(14L, provisional.ownPoints)
+        assertEquals(16L, provisional.rivalPoints)
+        assertNull(
+            "the peer has not pumped yet: no confirmed result on its side",
+            peer.confirmedResult,
+        )
+
+        // The comparison arrives: both phones confirm the same
+        // canonical result and the panel switches to the checked state.
+        peer.pump()
+        host.pump()
+
+        val confirmedHost = host.uiState.value as DuelRoomUiState.Result
+        val confirmedPeer = peer.confirmedResult
+        assertTrue(confirmedHost.confirmed)
+        assertNotNull(confirmedPeer)
+        assertEquals(confirmedHost.winner, confirmedPeer!!.winner)
+        assertEquals(DuelPlayer.B, confirmedHost.winner)
+        assertEquals(14L, confirmedHost.ownPoints)
+        assertEquals(16L, confirmedHost.rivalPoints)
+    }
+
+    @Test
+    fun simultaneousDuplicateMovesDoNotDuplicatePoints() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, peer) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+
+        // A valid, non-winning move: the pair at (2, 0).
+        assertNotNull(peer.playLocal(0, 2, 0))
+        val scored = peer.mirror().outcome(DuelPlayer.B).points
+        assertTrue(scored > 0)
+        host.pump() // the MOVE is applied on the host's mirror
+        assertEquals(scored, (host.uiState.value as DuelRoomUiState.Running).rivalPoints)
+
+        // A simultaneous duplicate: the peer resends seq 1 (its ACK
+        // was lost). The mirror classifies it REPEATED — acknowledged,
+        // never scored twice (AC-2, docs/DUELS.md «deduplicated»).
+        peerEndpoint.write(rawFrame(DuelMessage.Move(DuelPlayer.B, "round-1", 1L, 0, 2, 0)))
+        host.pump()
+        assertEquals(1L, host.session!!.mirror().ack(DuelPlayer.B))
+        assertEquals(scored, (host.uiState.value as DuelRoomUiState.Running).rivalPoints)
+
+        // A future sequence parks: the prefix never advances over a
+        // gap and no points arrive with it.
+        peerEndpoint.write(rawFrame(DuelMessage.Move(DuelPlayer.B, "round-1", 3L, 1, 4, 0)))
+        host.pump()
+        assertEquals(scored, (host.uiState.value as DuelRoomUiState.Running).rivalPoints)
+        assertEquals(2L..2L, host.session!!.mirror().pendingPrefix(DuelPlayer.B))
+
+        // The missing seq 2 arrives: the gap fills and the prefix
+        // advances to the verified total.
+        assertNotNull(peer.playLocal(1, 4, 0))
+        host.pump()
+        val total = peer.mirror().outcome(DuelPlayer.B).points
+        assertTrue(total > scored)
+        assertEquals(total, (host.uiState.value as DuelRoomUiState.Running).rivalPoints)
+        assertNull(host.session!!.mirror().pendingPrefix(DuelPlayer.B))
+    }
+
+    @Test
+    fun invalidReleaseDoesNotEmitMove() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, _) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+
+        // A valid square at (2, 0): the MOVE leaves the phone.
+        assertTrue(host.placeMove(1, 2, 0))
+        val afterValid = peerEndpoint.pendingBytes
+        assertTrue(afterValid > 0)
+        val scored = host.session!!.mirror().outcome(DuelPlayer.A).points
+        assertTrue(scored > 0)
+
+        // Invalid releases: an overlap, a placement off the board and
+        // an unknown tray slot. None of them changes the state nor
+        // emits a MOVE (AC-2: an invalid release never emits).
+        assertFalse(host.placeMove(1, 3, 0)) // overlaps the square
+        assertFalse(host.placeMove(0, 7, 7)) // off the board
+        assertFalse(host.placeMove(9, 0, 0)) // no such tray slot
+        assertEquals(afterValid, peerEndpoint.pendingBytes)
+        assertEquals(scored, host.session!!.mirror().outcome(DuelPlayer.A).points)
+        assertEquals(scored, (host.uiState.value as DuelRoomUiState.Running).ownPoints)
+    }
+
+    @Test
+    fun interruptedRoomShowsUnconfirmedResult() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, _) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+
+        // The own board solved; the rival keeps playing (AC-5).
+        assertTrue(host.placeMove(0, 0, 6))
+        assertTrue(host.uiState.value is DuelRoomUiState.WaitingForRival)
+
+        // The peer vanishes before the confirmation: the room winds
+        // down with an interrupted result — a pending result, never
+        // an adjudication by silence (docs/DUELS.md; T34 AC-5).
+        peerEndpoint.close()
+        host.pump()
+
+        val result = host.uiState.value as DuelRoomUiState.Result
+        assertNull(result.winner)
+        assertEquals(DuelOutcome.NO_VICTORY, result.outcome)
+        assertEquals(DuelReason.INTERRUPTED, result.reason)
+        assertFalse(result.confirmed)
+        assertTrue(result.interrupted)
+        assertTrue(result.offerRetry) // the room offers to recreate
+        assertEquals(14L, result.ownPoints) // the mirrors hold what was verified
+        assertEquals(0L, result.rivalPoints)
+        assertEquals(1, result.ownLines)
+        assertEquals(0, result.ownGems)
+    }
+
+    @Test
+    fun duelResultDoesNotTouchT18Data() {
+        // AC-3: the duel result changes no T18 data — the same save
+        // documents, the same files on disk and the same campaign
+        // progress before and after a confirmed duel result.
+        val store = SynchronousSaveStore(DataStoreGameSaveStore(temporaryFolder.root))
+        val dispatcher = TestDispatcher()
+        val scope = newScope(dispatcher)
+        val progressStore = CampaignProgressStore(realCampaign().levels.map { it.id })
+        val game = GameViewModel(
+            FixedSeedSource(0L),
+            progressStore = progressStore,
+            saveStore = store,
+            scope = scope,
+        )
+        dispatcher.runCurrent() // the load reports Absent
+        place(game, 0) // one accepted move in the free game
+        dispatcher.runCurrent() // the writer drains: one document on disk
+        assertEquals(SaveState.Saved(1L), game.saveState.value)
+
+        val beforeLoad = runBlocking { store.load() }
+        val beforeFiles = snapshotFiles()
+        val beforeProgress = progressStore.progress.value
+
+        // A confirmed duel result between two phones.
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val (host, peer) = runningRoom(hostEndpoint, peerEndpoint, countdown)
+        assertTrue(host.placeMove(0, 0, 6))
+        peer.pump() // the host MOVE ⇒ the peer mirror closes
+        assertNotNull(peer.playLocal(1, 0, 6)) // the peer square ⇒ 16
+        peer.sendFinish()
+        host.pump() // the rival MOVE ⇒ the FINISH gate opens ⇒ RESULT
+        peer.pump() // the host FINISH ⇒ RESULT
+        host.pump() // the peer RESULT ⇒ compared ⇒ confirmed
+        peer.pump() // the host RESULT ⇒ compared ⇒ confirmed
+        assertTrue((host.uiState.value as DuelRoomUiState.Result).confirmed)
+
+        // The duel changed nothing of the T18 data.
+        assertEquals(beforeLoad, runBlocking { store.load() })
+        assertEquals(beforeFiles, snapshotFiles())
+        assertEquals(beforeProgress, progressStore.progress.value)
+        assertEquals(SaveState.Saved(1L), game.saveState.value)
     }
 
     // ----------------------------------------------------------------
@@ -375,6 +770,131 @@ class DuelRoomViewModelTest {
     /** One protocol message as a framed payload (the T31 test pattern). */
     private fun rawFrame(message: DuelMessage): ByteArray =
         DuelFrameCodec.encode(DuelMessageCodec.encode(message))
+
+    /** Reads and decodes everything buffered in [endpoint] (test pattern). */
+    private fun drain(endpoint: InMemoryDuelChannel): List<DuelMessage> {
+        val messages = mutableListOf<DuelMessage>()
+        val codec = DuelFrameCodec()
+        while (true) {
+            val chunk = endpoint.read(
+                DuelFrameCodec.MAX_FRAME_BYTES + DuelFrameCodec.LENGTH_PREFIX_BYTES,
+            ) ?: break
+            if (chunk.isEmpty()) break
+            messages.addAll(codec.feed(chunk).map { DuelMessageCodec.decode(it) })
+        }
+        return messages
+    }
+
+    /**
+     * Drives one room to the running play state: the host VM created,
+     * the raw peer session negotiated to PLAYING and the countdown
+     * finished (the T31/T32 protocol pattern, duplicated here).
+     *
+     * @return the host room ViewModel and its raw peer session.
+     */
+    private fun runningRoom(
+        hostEndpoint: InMemoryDuelChannel,
+        peerEndpoint: InMemoryDuelChannel,
+        countdown: ManualCountdown,
+    ): Pair<DuelRoomViewModel, DuelSession> {
+        val host = room(hostEndpoint, countdown)
+        val peer = DuelSession(
+            spec = ChallengeSpec.of(realCampaign(), realLevel(realCampaign(), "L01"), "round-1"),
+            localPlayer = DuelPlayer.B,
+            channel = peerEndpoint,
+        )
+        host.createRoom("L01")
+        peer.sendHello()
+        host.pump() // HELLO ⇒ ACCEPT + PROPOSING
+        peer.pump() // ACCEPT ⇒ PROPOSING
+        host.propose() // the immutable OFFER of L01
+        peer.pump() // OFFER ⇒ PROPOSING + the automatic READY
+        host.pump() // READY ⇒ PLAYING + the single START
+        peer.pump() // START ⇒ PLAYING
+        countdown.finish()
+        assertTrue(host.uiState.value is DuelRoomUiState.Running)
+        return host to peer
+    }
+
+    /** The file tree under the temporary folder: path ⇒ hex bytes. */
+    private fun snapshotFiles(): Map<String, String> =
+        temporaryFolder.root.walkTopDown()
+            .filter { it.isFile }
+            .associate { file ->
+                file.relativeTo(temporaryFolder.root).path to
+                    file.readBytes().joinToString("") { "%02x".format(it) }
+            }
+
+    /**
+     * Plays tray slot [slot] through the ViewModel at the first anchor
+     * the pure engine accepts (the scan the serializer tests use): the
+     * probe guarantees the submit is accepted without hardcoding
+     * anchors (duplicated from the T18 suite — AGENTS.md «Respect
+     * others' changes»). */
+    private fun place(viewModel: GameViewModel, slot: Int) {
+        val state = viewModel.state.value
+        for (row in 0 until Board.SIZE) {
+            for (column in 0 until Board.SIZE) {
+                val probe = play(
+                    state,
+                    PlayAction(state.deal.seed, state.turn, slot, Anchor(row, column)),
+                )
+                if (probe is PlayResult.Accepted) {
+                    val result = viewModel.submit(
+                        GameIntent.Place(slot = slot, anchor = Anchor(row, column)),
+                    )
+                    assertTrue(
+                        "the accepted probe must be accepted by the ViewModel",
+                        result is PlayResult.Accepted,
+                    )
+                    return
+                }
+            }
+        }
+        throw AssertionError("no accepted move for slot $slot")
+    }
+
+    /**
+     * Deterministic dispatcher (the T18 pattern): every coroutine
+     * resumption is queued and only runs inside [runCurrent]. */
+    private class TestDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.add(block)
+        }
+
+        fun runCurrent() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
+    }
+
+    /** Fixed seed source (the T08 AC-3 convention): seed 0, counted. */
+    private class FixedSeedSource(private val seed: Long) : SeedSource {
+        var requestCount = 0
+            private set
+
+        override fun nextSeed(): Long {
+            requestCount++
+            return seed
+        }
+    }
+
+    /** The real store made synchronous for the tests (the T18 pattern). */
+    private class SynchronousSaveStore(
+        private val delegate: DataStoreGameSaveStore,
+    ) : GameSaveStore {
+        override suspend fun save(document: SaveDocument): SaveOutcome =
+            runBlocking { delegate.save(document) }
+
+        override suspend fun load(): LoadResult = runBlocking { delegate.load() }
+    }
+
+    /** A fresh deterministic scope for one ViewModel. */
+    private fun newScope(dispatcher: TestDispatcher): CoroutineScope =
+        CoroutineScope(dispatcher + Job())
 
     /** Parses the real content/campaign.json; fails the test when invalid. */
     private fun realCampaign(): Campaign {

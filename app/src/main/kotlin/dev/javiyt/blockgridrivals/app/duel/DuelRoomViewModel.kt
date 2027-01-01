@@ -11,13 +11,18 @@ import dev.javiyt.blockgridrivals.app.duel.lan.RoomPairing
 import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
 import dev.javiyt.blockgridrivals.duel.DuelChannel
+import dev.javiyt.blockgridrivals.duel.DuelChannelOverflowException
 import dev.javiyt.blockgridrivals.duel.DuelFrameCodec
 import dev.javiyt.blockgridrivals.duel.DuelMessage
 import dev.javiyt.blockgridrivals.duel.DuelMessageCodec
 import dev.javiyt.blockgridrivals.duel.DuelPlayer
+import dev.javiyt.blockgridrivals.duel.DuelReport
+import dev.javiyt.blockgridrivals.duel.DuelResult
 import dev.javiyt.blockgridrivals.duel.DuelSession
 import dev.javiyt.blockgridrivals.duel.DuelSessionPhase
+import dev.javiyt.blockgridrivals.duel.resolveDuel
 import dev.javiyt.blockgridrivals.engine.campaign.Campaign
+import dev.javiyt.blockgridrivals.engine.EndReason
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +124,13 @@ class DuelRoomViewModel(
     private var countdownSeconds = DUEL_COUNTDOWN_SECONDS
     private var selfConfirmed = false
     private var peerConfirmed = false
+
+    /**
+     * T34: the own FINISH announcement was sent once. The announcement
+     * waits for both boards to close (see [maybeSendFinishUnlocked])
+     * and is never sent twice; the flag is released with the room.
+     */
+    private var finishSent = false
 
     // T33 (issue #33): the LAN room state.
 
@@ -650,14 +662,29 @@ class DuelRoomViewModel(
                 session?.onMessage(message)
             }
 
-            is DuelMessage.Move, is DuelMessage.Ack, is DuelMessage.Finish,
+            is DuelMessage.Move -> {
+                // T34 (docs/tasks/T34.md): the rival's action is applied
+                // to the mirror and validated there — the points come
+                // from the engine, never from the sent message
+                // (docs/DUELS.md: «without trusting sent points»). A
+                // duplicate or a future sequence is classified by
+                // [dev.javiyt.blockgridrivals.duel.DuelMirror] without
+                // touching the score. The FINISH announcement waits for
+                // both boards to close — this message may have closed
+                // the rival's mirrored board.
+                session?.onMessage(message)
+                maybeSendFinishUnlocked()
+            }
+
+            is DuelMessage.Ack, is DuelMessage.Finish,
             is DuelMessage.Result, is DuelMessage.ResultAck, is DuelMessage.Forfeit,
             is DuelMessage.Leave, is DuelMessage.Ping, is DuelMessage.Pong,
             is DuelMessage.Resume,
             -> {
-                // T32 does not render remote play yet (decision D7):
-                // the session keeps its mirror current for T34's
-                // handoff; the UI stays minimal.
+                // The session keeps its mirror current and routes the
+                // close flow (FINISH/RESULT/RESULT_ACK: the canonical
+                // result is compared before it is presented as
+                // confirmed); PING/PONG/RESUME stay reserved for T35.
                 session?.onMessage(message)
             }
         }
@@ -706,12 +733,111 @@ class DuelRoomViewModel(
             DuelSessionPhase.PLAYING ->
                 if (countdownActive) {
                     DuelRoomUiState.Countdown(countdownSeconds)
+                } else if (current.resultEmitted && current.confirmedResult == null) {
+                    // T34 AC-5: the canonical result was resolved and
+                    // emitted, but the peer's comparison has not
+                    // arrived — a PROVISIONAL result, marked pending
+                    // and never presented as confirmed (docs/DUELS.md:
+                    // «compare the canonical result before presenting
+                    // it as confirmed»). Both mirrored boards are
+                    // closed at this point (a FINISH is emitted only
+                    // when each board ended), so this resolution is
+                    // the same one the emitted RESULT carries.
+                    val mirror = current.mirror()
+                    val provisional = resolveDuel(
+                        DuelReport(
+                            a = mirror.outcome(DuelPlayer.A),
+                            b = mirror.outcome(DuelPlayer.B),
+                        ),
+                    )
+                    resultStateOf(current, provisional, confirmed = false, interrupted = false)
                 } else {
-                    DuelRoomUiState.Running
+                    // T34: the play states carry the derived scores —
+                    // every value comes from the verified mirrors, and
+                    // a new snapshot on every mirror change recomposes
+                    // the panel (a `StateFlow` drops equal values).
+                    val mirror = current.mirror()
+                    val local = current.localPlayer
+                    val peer = current.peerPlayer
+                    val own = mirror.state(local)
+                    val rival = mirror.state(peer)
+                    val ownPoints = mirror.outcome(local).points
+                    val rivalPoints = mirror.outcome(peer).points
+                    if (own.endReason != EndReason.NONE) {
+                        // The own board finished: it freezes and the
+                        // rival keeps playing (docs/DUELS.md: «Whoever
+                        // finishes waits»); the events keep being
+                        // processed.
+                        DuelRoomUiState.WaitingForRival(
+                            ownPoints = ownPoints,
+                            ownLines = own.campaign?.lines ?: 0,
+                            ownGems = own.campaign?.gems ?: 0,
+                            rivalPoints = rivalPoints,
+                            rivalLines = rival.campaign?.lines ?: 0,
+                            rivalGems = rival.campaign?.gems ?: 0,
+                            finishPending = current.pendingFinish,
+                        )
+                    } else {
+                        DuelRoomUiState.Running(
+                            ownPoints = ownPoints,
+                            ownLines = own.campaign?.lines ?: 0,
+                            ownGems = own.campaign?.gems ?: 0,
+                            rivalPoints = rivalPoints,
+                            rivalLines = rival.campaign?.lines ?: 0,
+                            rivalGems = rival.campaign?.gems ?: 0,
+                        )
+                    }
                 }
 
-            DuelSessionPhase.CLOSING, DuelSessionPhase.CLOSED -> DuelRoomUiState.Closed
+            DuelSessionPhase.CLOSING -> {
+                // The round is over and the canonical result was
+                // compared: the confirmed result of both boards
+                // (docs/DUELS.md «compare the canonical result before
+                // presenting it as confirmed»).
+                val confirmed = current.confirmedResult
+                if (confirmed != null) {
+                    resultStateOf(current, confirmed, confirmed = true, interrupted = false)
+                } else {
+                    DuelRoomUiState.Closed
+                }
+            }
+
+            DuelSessionPhase.CLOSED -> DuelRoomUiState.Closed
         }
+    }
+
+    /**
+     * Builds the [DuelRoomUiState.Result] of [result] from the
+     * verified mirrors, from the local phone's perspective (T34
+     * AC-4): the points come from [dev.javiyt.blockgridrivals.duel.
+     * DuelMirror.outcome] (the engine, never a sent message) and the
+     * lines and gems from each mirrored board. [confirmed] marks the
+     * compared result; [interrupted] marks the room that dropped
+     * before the comparison (never an adjudication by silence).
+     */
+    private fun resultStateOf(
+        current: DuelSession,
+        result: DuelResult,
+        confirmed: Boolean,
+        interrupted: Boolean,
+    ): DuelRoomUiState.Result {
+        val mirror = current.mirror()
+        val local = current.localPlayer
+        val peer = current.peerPlayer
+        return DuelRoomUiState.Result(
+            winner = result.winner,
+            outcome = result.outcome,
+            reason = result.reason,
+            ownPoints = mirror.outcome(local).points,
+            rivalPoints = mirror.outcome(peer).points,
+            ownLines = mirror.state(local).campaign?.lines ?: 0,
+            ownGems = mirror.state(local).campaign?.gems ?: 0,
+            rivalLines = mirror.state(peer).campaign?.lines ?: 0,
+            rivalGems = mirror.state(peer).campaign?.gems ?: 0,
+            confirmed = confirmed,
+            interrupted = interrupted,
+            offerRetry = result.offerRetry,
+        )
     }
 
     /** Launches the three-second countdown once per room (AC-6). */
@@ -726,7 +852,8 @@ class DuelRoomViewModel(
             },
             onFinished = {
                 countdownActive = false
-                publish(DuelRoomUiState.Running)
+                // T34: the round opens with the derived play state.
+                publish(deriveState())
             },
         )
     }
@@ -758,20 +885,109 @@ class DuelRoomViewModel(
 
     /**
      * Ends the room on an I/O failure: a peer that vanished before the
-     * round started is a rejection; one that vanished during play
-     * winds the room down (T35 owns loss detection and recovery).
+     * round started is a rejection; one that vanished during the round
+     * is an **interrupted result** — a pending result, never an
+     * adjudication by silence (T34 AC-5, docs/DUELS.md: «If
+     * confirmation is missing, show a pending result or an
+     * interruption»); one that vanished after the comparison keeps the
+     * confirmed result. T35 owns loss detection and recovery.
      */
     private fun failRoom(reason: String) {
         val current = session
-        val negotiating =
-            current == null || current.phase.ordinal < DuelSessionPhase.PLAYING.ordinal
-        rejectRoom(
-            if (negotiating) {
-                DuelRoomUiState.Rejected(reason)
-            } else {
-                DuelRoomUiState.Closed
-            },
-        )
+        if (current == null || current.phase.ordinal < DuelSessionPhase.PLAYING.ordinal) {
+            rejectRoom(DuelRoomUiState.Rejected(reason))
+            return
+        }
+        val confirmed = current.confirmedResult
+        val state = when {
+            confirmed != null ->
+                resultStateOf(current, confirmed, confirmed = true, interrupted = false)
+
+            current.phase == DuelSessionPhase.PLAYING -> {
+                // The round was in play and the confirmation never
+                // arrived: the mirrors hold what was verified — the
+                // result is interrupted, not invented.
+                val resolved = resolveDuel(
+                    DuelReport(
+                        a = current.mirror().outcome(DuelPlayer.A),
+                        b = current.mirror().outcome(DuelPlayer.B),
+                        interrupted = true,
+                    ),
+                )
+                resultStateOf(current, resolved, confirmed = false, interrupted = true)
+            }
+
+            else -> DuelRoomUiState.Closed
+        }
+        rejectRoom(state)
+    }
+
+    // ----------------------------------------------------------------
+    // T34 (docs/tasks/T34.md): the simultaneous round.
+    // ----------------------------------------------------------------
+
+    /**
+     * Places slot [slot] at ([row], [column]) on the own board. The
+     * action goes through [DuelSession.playLocal] under [roomLock]:
+     * the mirror validates it and — only when the engine accepts —
+     * the MOVE is written to the bounded channel queue, without
+     * waiting for the rival's ACK (docs/DUELS.md: «Emit MOVE after an
+     * accepted local action»; simultaneous duplicates are deduplicated
+     * by [dev.javiyt.blockgridrivals.duel.DuelMirror], never scored
+     * twice).
+     *
+     * @return true when the engine accepted the action and a MOVE was
+     *   emitted; false on an invalid release, a finished board, a
+     *   paused flow or a full channel queue — the state never changes
+     *   on false (an invalid local action never generates a MOVE).
+     */
+    fun placeMove(slot: Int, row: Int, column: Int): Boolean = synchronized(roomLock) {
+        val current = session ?: return@synchronized false
+        if (current.phase != DuelSessionPhase.PLAYING || countdownActive) {
+            return@synchronized false
+        }
+        val event = try {
+            current.playLocal(slot, row, column)
+        } catch (_: DuelChannelOverflowException) {
+            // The bounded queue is full: the action never left; the
+            // room winds down on the next pump (T35 owns recovery).
+            return@synchronized false
+        } catch (_: IllegalStateException) {
+            return@synchronized false
+        }
+        if (event == null) return@synchronized false // invalid release: no MOVE (AC-2)
+        maybeSendFinishUnlocked()
+        syncState()
+        true
+    }
+
+    /**
+     * Announces the end of the own board **once**, and only when the
+     * rival's mirrored board has also closed (T34): the FINISH gate of
+     * [DuelSession.onFinish] resolves the duel against whatever the
+     * receiver's board holds at that moment, so announcing earlier
+     * would adjudicate the round against an unfinished rival (verified
+     * on the merged `:duel`: a FINISH from a solved board resolves
+     * SOLVER_WINS against a 0-point rival that has not played yet).
+     * Both closures are verified from the mirrors — never from
+     * anything the peer sends (docs/DUELS.md: «Verify the end of each
+     * board»). The announcement itself is a plain FINISH; the RESULT
+     * exchange and its confirmation stay with the session.
+     */
+    private fun maybeSendFinishUnlocked() {
+        val current = session ?: return
+        if (finishSent || current.phase != DuelSessionPhase.PLAYING) return
+        val mirror = current.mirror()
+        val ownFinished = mirror.state(current.localPlayer).endReason != EndReason.NONE
+        val rivalFinished = mirror.state(current.peerPlayer).endReason != EndReason.NONE
+        if (!ownFinished || !rivalFinished) return
+        try {
+            current.sendFinish()
+            finishSent = true
+        } catch (_: DuelChannelOverflowException) {
+            // The announcement could not leave the bounded queue; the
+            // room winds down on the next pump (T35 owns recovery).
+        }
     }
 
     /** Releases every room resource; idempotent (close() guards). */
@@ -791,6 +1007,7 @@ class DuelRoomViewModel(
         countdownActive = false
         selfConfirmed = false
         peerConfirmed = false
+        finishSent = false
     }
 
     private fun publish(state: DuelRoomUiState) {

@@ -290,4 +290,32 @@
     <string name="duel_connection_failed">Connection failed</string>
     <string name="duel_connection_failed_explanation">The room could not connect. Check the WiFi network and try again.</string>
     <string name="duel_try_again">Try again</string>
+    <!-- T34 (docs/tasks/T34.md, issue #34): the simultaneous round and
+         the result. Every score text is derived from the verified
+         mirrors (docs/DUELS.md: «without trusting sent points»); the
+         result differentiates the confirmed result from the pending
+         one and from the interruption (never adjudicated by silence). -->
+    <string name="duel_own_board">Your board</string>
+    <string name="duel_own_score_format">You: %1$d</string>
+    <string name="duel_rival_score_format">Rival: %1$d</string>
+    <string name="duel_finish_waiting">Your board is finished — waiting for the rival</string>
+    <string name="duel_finish_waiting_explanation">Your board is closed. The rival keeps playing; the result appears when both boards are compared.</string>
+    <string name="duel_result_title">Round result</string>
+    <string name="duel_result_winner_you">Winner: you</string>
+    <string name="duel_result_winner_rival">Winner: the rival</string>
+    <string name="duel_result_draw">Draw</string>
+    <string name="duel_result_no_winner">No winner</string>
+    <string name="duel_result_interrupted">The duel was interrupted</string>
+    <string name="duel_result_scores_format">Score: %1$d · %2$d</string>
+    <string name="duel_result_own_goals_format">You — Lines: %1$d · Gems: %2$d</string>
+    <string name="duel_result_rival_goals_format">Rival — Lines: %1$d · Gems: %2$d</string>
+    <string name="duel_reason_solver">Only one board solved the challenge.</string>
+    <string name="duel_reason_higher">Both boards solved it; the higher score wins.</string>
+    <string name="duel_reason_tied">Both boards solved it with the same score.</string>
+    <string name="duel_reason_no_solver">Neither board solved the challenge; offer a retry.</string>
+    <string name="duel_reason_abandonment">The rival left the round: victory by abandonment.</string>
+    <string name="duel_reason_unconfirmed_abandonment">An unconfirmed abandonment: no winner.</string>
+    <string name="duel_reason_interrupted">The connection dropped before the result could be compared.</string>
+    <string name="duel_result_confirmed">Result confirmed on both phones</string>
+    <string name="duel_result_pending">The result is pending: the confirmation has not arrived. It will not be decided by silence.</string>
 </resources>

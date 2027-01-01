@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.javiyt.blockgridrivals.R
 import dev.javiyt.blockgridrivals.app.BoardGrid
+import dev.javiyt.blockgridrivals.app.BoardPreview
+import dev.javiyt.blockgridrivals.app.NO_SELECTION
+import dev.javiyt.blockgridrivals.app.TrayRow
+import dev.javiyt.blockgridrivals.app.messageRes
+import dev.javiyt.blockgridrivals.duel.DuelOutcome
+import dev.javiyt.blockgridrivals.duel.DuelReason
+import dev.javiyt.blockgridrivals.engine.Anchor
+import dev.javiyt.blockgridrivals.engine.Board
+import dev.javiyt.blockgridrivals.engine.PlayRejection
+import dev.javiyt.blockgridrivals.engine.RejectionReason
+import dev.javiyt.blockgridrivals.engine.ShapeCatalog
+import dev.javiyt.blockgridrivals.engine.inspect
+import dev.javiyt.blockgridrivals.engine.resolve
 import kotlinx.coroutines.delay
 
 /**
@@ -44,10 +58,12 @@ import kotlinx.coroutines.delay
  * the room continues.
  *
  * Board rendering (decision D7, AC-6): the [BoardGrid] is rendered
- * during the countdown and the round, but T32 wires no placement —
- * every input is a no-op and no shape is ever selected, so nobody can
- * place during the countdown (T34 #34 owns placement). The countdown
- * itself is driven by the injected [DuelCountdown] seam (D6).
+ * during the countdown and the round. T34 (docs/tasks/T34.md) wires
+ * the placement of the round — the own board is interactive (tap and
+ * drag with a selected piece) while the countdown keeps every input
+ * disabled; the scores come from the derived state, computed from the
+ * verified mirrors. The countdown itself is driven by the injected
+ * [DuelCountdown] seam (D6).
  *
  * T33 (docs/tasks/T33.md, issue #33) adds the LAN connection panels —
  * preparing, hosting with the manual address and the fingerprint,
@@ -108,7 +124,15 @@ fun DuelRoomScreen(
 
             is DuelRoomUiState.Countdown -> CountdownPanel(viewModel, current)
 
-            is DuelRoomUiState.Running -> RunningPanel(viewModel)
+            is DuelRoomUiState.Running -> RunningPanel(viewModel, current)
+
+            is DuelRoomUiState.WaitingForRival -> WaitingForRivalPanel(
+                viewModel = viewModel,
+                state = current,
+                onCancel = onExit,
+            )
+
+            is DuelRoomUiState.Result -> ResultPanel(viewModel, current, onExit)
 
             is DuelRoomUiState.Rejected -> TerminalPanel(
                 tag = "duel_rejected",
@@ -373,22 +397,328 @@ private fun ColumnScope.CountdownPanel(
     DuelBoard(viewModel)
 }
 
-/** The round is running: the board renders, T32 wires no placement. */
+/**
+ * The simultaneous round (T34, docs/tasks/T34.md): the own board is
+ * interactive — tap or drag with a selected piece — and the scores
+ * come from the derived state ([DuelRoomUiState.Running]), computed
+ * from the verified mirrors: the own points from the own board and
+ * the rival's confirmed points from the mirrored rival board. The
+ * rival's live board is never rendered (AC-4).
+ *
+ * The selection, the drag anchor, the preview and the rejection are
+ * transient view state of this composable (docs/ARCHITECTURE.md),
+ * never derived from the mirror: a remote event recomposes [state]
+ * (the scores) but never moves the piece in hand (AC-2b). The
+ * placement itself goes through [DuelRoomViewModel.placeMove] under
+ * the room lock; an invalid release never emits a MOVE (AC-2).
+ */
 @Composable
-private fun ColumnScope.RunningPanel(viewModel: DuelRoomViewModel) {
+private fun ColumnScope.RunningPanel(
+    viewModel: DuelRoomViewModel,
+    state: DuelRoomUiState.Running,
+) {
+    val session = viewModel.session ?: return
+    val ownState = session.mirror().state(session.localPlayer)
+
+    // Transient view state (docs/ARCHITECTURE.md): the selection, the
+    // drag anchor and the rejection live here — a remote event
+    // recomposes [state] (the scores) but never touches these.
+    var selectedSlot by remember { mutableStateOf(NO_SELECTION) }
+    var dragAnchor by remember { mutableStateOf<Anchor?>(null) }
+    var rejection by remember { mutableStateOf<PlayRejection?>(null) }
+
+    val selectedShape = ownState.deal.tray.pieces.getOrNull(selectedSlot)
+        ?.let { ShapeCatalog.byId(it) }
+
+    // The preview of the drag: the silhouette and the validity come
+    // from inspect and the candidate lines from resolve over the
+    // hypothetical board — the same pure queries as the single-player
+    // board (T10), without effect on the state.
+    val dragAt = dragAnchor
+    val preview = if (selectedShape != null && dragAt != null) {
+        val inspection = inspect(ownState.board, selectedShape, dragAt)
+        val valid = inspection.rejection == null
+        val silhouette = inspection.cells.toSet()
+        val candidateCells = if (valid) {
+            resolve(Board.of(ownState.board.occupied + silhouette)).clearedCells - silhouette
+        } else {
+            emptySet()
+        }
+        BoardPreview(
+            silhouette = silhouette,
+            valid = valid,
+            candidateCells = candidateCells,
+        )
+    } else {
+        null
+    }
+
+    fun commit(row: Int, column: Int) {
+        val slot = selectedSlot
+        val shape = selectedShape
+        if (slot == NO_SELECTION || shape == null) return
+        val accepted = viewModel.placeMove(slot, row, column)
+        if (accepted) {
+            // The action left: the selection and the preview clear —
+            // the same contract as the single-player board.
+            selectedSlot = NO_SELECTION
+            dragAnchor = null
+            rejection = null
+        } else {
+            // An invalid release never emits a MOVE (AC-2): the engine
+            // rejection is shown and the drag anchor clears.
+            rejection = inspect(ownState.board, shape, Anchor(row, column)).rejection?.let { reason ->
+                when (reason) {
+                    RejectionReason.OUT_OF_BOUNDS -> PlayRejection.OUT_OF_BOUNDS
+                    RejectionReason.OVERLAP -> PlayRejection.OVERLAP
+                }
+            }
+            dragAnchor = null
+        }
+    }
+
     Text(
         text = stringResource(R.string.duel_running),
         style = MaterialTheme.typography.headlineSmall,
         modifier = Modifier.testTag("duel_running"),
     )
-    Spacer(Modifier.height(12.dp))
-    DuelBoard(viewModel)
+    Spacer(Modifier.height(4.dp))
+    // AC-4: each player sees the own points and the rival's confirmed
+    // points — both derived from the verified mirrors.
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            text = stringResource(R.string.duel_own_score_format, state.ownPoints),
+            modifier = Modifier.testTag("duel_own_score"),
+        )
+        Text(
+            text = stringResource(R.string.duel_rival_score_format, state.rivalPoints),
+            modifier = Modifier.testTag("duel_rival_score"),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .testTag("duel_own_board"),
+        contentAlignment = Alignment.Center,
+    ) {
+        BoardGrid(
+            gameState = ownState,
+            preview = preview,
+            markedAnchor = dragAnchor,
+            selectedShape = selectedShape,
+            onCellTap = { row, column -> commit(row, column) },
+            onDragAnchorChange = { anchor -> dragAnchor = anchor },
+            onDragRelease = {
+                val release = dragAnchor
+                if (release != null) commit(release.row, release.column)
+                dragAnchor = null
+            },
+            onDragAbort = { dragAnchor = null },
+            availableWidthDp = maxWidth.value,
+            availableHeightDp = maxHeight.value,
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    TrayRow(
+        gameState = ownState,
+        selectedSlot = selectedSlot,
+        onSlotTap = { slot ->
+            // Tapping the selected slot deselects it; an empty slot
+            // is inert (the T49 semantics live inside TrayRow).
+            selectedSlot = if (selectedSlot == slot) NO_SELECTION else slot
+            dragAnchor = null
+            rejection = null
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_tray"),
+    )
+    val rejectionReason = rejection
+    if (rejectionReason != null) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(rejectionReason.messageRes()),
+            modifier = Modifier.testTag("duel_rejection"),
+        )
+    }
 }
 
 /**
+ * The own board finished and the rival keeps playing (T34 AC-5,
+ * docs/DUELS.md: «Whoever finishes waits»): the own board freezes —
+ * no input is wired — while the events keep being processed and the
+ * scores keep updating from the mirrors. [DuelRoomUiState.WaitingForRival.finishPending]
+ * explains the pending confirmation: the result stays pending, never
+ * adjudicated by silence.
+ */
+@Composable
+private fun ColumnScope.WaitingForRivalPanel(
+    viewModel: DuelRoomViewModel,
+    state: DuelRoomUiState.WaitingForRival,
+    onCancel: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_finish_waiting),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_finish_waiting"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_finish_waiting_explanation),
+        modifier = Modifier.testTag("duel_finish_waiting_explanation"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            text = stringResource(R.string.duel_own_score_format, state.ownPoints),
+            modifier = Modifier.testTag("duel_own_score"),
+        )
+        Text(
+            text = stringResource(R.string.duel_rival_score_format, state.rivalPoints),
+            modifier = Modifier.testTag("duel_rival_score"),
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    DuelBoard(viewModel) // the frozen own board, with no inputs
+    if (state.finishPending) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.duel_result_pending),
+            modifier = Modifier.testTag("duel_result_pending"),
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onCancel,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
+    }
+}
+
+/**
+ * The result of the round (T34 AC-4/AC-5): the winner, the points
+ * and the goals of both boards and the explanation of the outcome —
+ * all derived from the verified mirrors, never from a sent score.
+ * The panel differentiates the **confirmed** result (both phones
+ * compared the same canonical result), the **pending** one (the
+ * confirmation has not arrived) and the **interrupted** room (the
+ * connection dropped before the comparison): never adjudicated by
+ * silence (docs/DUELS.md).
+ */
+@Composable
+private fun ColumnScope.ResultPanel(
+    viewModel: DuelRoomViewModel,
+    state: DuelRoomUiState.Result,
+    onExit: () -> Unit,
+) {
+    val localPlayer = viewModel.session?.localPlayer
+    Text(
+        text = stringResource(R.string.duel_result_title),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_result"),
+    )
+    Spacer(Modifier.height(8.dp))
+    val winnerText = when {
+        state.interrupted -> stringResource(R.string.duel_result_interrupted)
+        state.winner != null && state.winner == localPlayer ->
+            stringResource(R.string.duel_result_winner_you)
+
+        state.winner != null -> stringResource(R.string.duel_result_winner_rival)
+        state.outcome == DuelOutcome.DRAW -> stringResource(R.string.duel_result_draw)
+        else -> stringResource(R.string.duel_result_no_winner)
+    }
+    Text(text = winnerText, modifier = Modifier.testTag("duel_result_winner"))
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = stringResource(
+            R.string.duel_result_scores_format,
+            state.ownPoints,
+            state.rivalPoints,
+        ),
+        modifier = Modifier.testTag("duel_result_scores"),
+    )
+    Text(
+        text = stringResource(
+            R.string.duel_result_own_goals_format,
+            state.ownLines,
+            state.ownGems,
+        ),
+        modifier = Modifier.testTag("duel_result_own_goals"),
+    )
+    Text(
+        text = stringResource(
+            R.string.duel_result_rival_goals_format,
+            state.rivalLines,
+            state.rivalGems,
+        ),
+        modifier = Modifier.testTag("duel_result_rival_goals"),
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = duelReasonText(state.reason),
+        modifier = Modifier.testTag("duel_result_reason"),
+    )
+    if (state.confirmed) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.duel_result_confirmed),
+            modifier = Modifier.testTag("duel_result_confirmed"),
+        )
+    } else if (!state.interrupted) {
+        // The result was resolved but the comparison never arrived:
+        // pending, never presented as confirmed.
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.duel_result_pending),
+            modifier = Modifier.testTag("duel_result_pending"),
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    if (state.offerRetry) {
+        Button(
+            onClick = viewModel::recreate,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("duel_recreate"),
+        ) {
+            Text(text = stringResource(R.string.duel_recreate))
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    Button(
+        onClick = onExit,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_home"),
+    ) {
+        Text(text = stringResource(R.string.duel_home))
+    }
+}
+
+/** The explanation of the outcome (T34 AC-4): one text per reason. */
+@Composable
+private fun duelReasonText(reason: DuelReason): String = stringResource(
+    when (reason) {
+        DuelReason.SOLVER_WINS -> R.string.duel_reason_solver
+        DuelReason.HIGHER_SCORE -> R.string.duel_reason_higher
+        DuelReason.TIED_SCORE -> R.string.duel_reason_tied
+        DuelReason.NO_SOLVER -> R.string.duel_reason_no_solver
+        DuelReason.ABANDONMENT_CONFIRMED -> R.string.duel_reason_abandonment
+        DuelReason.UNCONFIRMED_ABANDONMENT -> R.string.duel_reason_unconfirmed_abandonment
+        DuelReason.INTERRUPTED -> R.string.duel_reason_interrupted
+    },
+)
+
+/**
  * The room board: [BoardGrid] over the local mirror state, with every
- * input a no-op and no shape selected — the grid never becomes
- * interactive in T32 (decision D7; AC-6 gating).
+ * input a no-op and no shape selected — the frozen board of the
+ * countdown and of the post-finish wait (T34); the interactive board
+ * of the round lives in [RunningPanel].
  */
 @Composable
 private fun ColumnScope.DuelBoard(viewModel: DuelRoomViewModel) {
@@ -407,7 +737,7 @@ private fun ColumnScope.DuelBoard(viewModel: DuelRoomViewModel) {
                 preview = null,
                 markedAnchor = null,
                 selectedShape = null,
-                onCellTap = { _, _ -> }, // T32: placement is T34's job
+                onCellTap = { _, _ -> }, // the frozen board never places
                 onDragAnchorChange = {},
                 onDragRelease = {},
                 onDragAbort = {},
