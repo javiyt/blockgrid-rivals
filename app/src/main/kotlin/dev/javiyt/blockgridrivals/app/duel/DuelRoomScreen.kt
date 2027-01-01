@@ -132,6 +132,13 @@ fun DuelRoomScreen(
                 onCancel = onExit,
             )
 
+            is DuelRoomUiState.Recovering -> InfoPanel(
+                tag = "duel_recovering",
+                title = stringResource(R.string.duel_recovering),
+                explanation = stringResource(R.string.duel_recovering_explanation),
+                onCancel = onExit,
+            )
+
             is DuelRoomUiState.Result -> ResultPanel(viewModel, current, onExit)
 
             is DuelRoomUiState.Rejected -> TerminalPanel(

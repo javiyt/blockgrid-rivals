@@ -12,6 +12,7 @@ import dev.javiyt.blockgridrivals.app.save.SaveOutcome
 import dev.javiyt.blockgridrivals.app.save.SaveState
 import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
+import dev.javiyt.blockgridrivals.duel.DuelClock
 import dev.javiyt.blockgridrivals.duel.DuelFrameCodec
 import dev.javiyt.blockgridrivals.duel.DuelMessage
 import dev.javiyt.blockgridrivals.duel.DuelMessageCodec
@@ -702,6 +703,188 @@ class DuelRoomViewModelTest {
         assertEquals(0, result.ownGems)
     }
 
+    // ----------------------------------------------------------------
+    // T35 (issue #35): recover the connection without losing or
+    // repeating moves — the app lifecycle of decision D7 over the
+    // injectable recovery seam (a fake clock and a manual ticker, the
+    // DuelCountdown precedent).
+    // ----------------------------------------------------------------
+
+    @Test
+    fun backgroundPausesTheRoomAndForegroundResumesIt() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val clock = FakeClock()
+        val ticker = ManualRecoveryTicker()
+        val (host, peer) = runningRoom(
+            hostEndpoint, peerEndpoint, countdown,
+            recoveryClock = clock, recoveryTicker = ticker,
+        )
+
+        // The inputs are live before the pause (the AC-7 baseline).
+        assertTrue(host.placeMove(1, 2, 0))
+        peer.pump() // the peer applies the move and acknowledges it
+        host.pump() // the room consumes the peer's ACK (the pump runs
+        // live in production; the test mirrors that cadence)
+        val pointsBefore = host.session!!.mirror().outcome(DuelPlayer.A).points
+        assertTrue(pointsBefore > 0)
+
+        // The room goes to the background while the round runs: the
+        // session pauses, the inputs are suspended and the room
+        // publishes the recovery state (docs/DUELS.md «A prolonged
+        // cut ... a 30 s recovery window»). No move is lost: the
+        // score stays what was verified.
+        host.onBackground()
+        assertEquals(DuelRoomUiState.Recovering, host.uiState.value)
+        assertEquals(DuelSessionPhase.LINK_PAUSED, host.session!!.phase)
+        assertEquals(pointsBefore, host.session!!.mirror().outcome(DuelPlayer.A).points)
+
+        // Pausing twice never double-pauses, and a move attempted
+        // while paused never leaves the phone.
+        host.onBackground()
+        assertEquals(DuelSessionPhase.LINK_PAUSED, host.session!!.phase)
+        assertFalse(host.placeMove(1, 2, 0))
+        assertEquals(pointsBefore, host.session!!.mirror().outcome(DuelPlayer.A).points)
+
+        // The room comes back: one RESUME per episode carries the acks,
+        // the peer replies with its own RESUME and the room returns to
+        // Running with the same points — nothing lost, nothing
+        // repeated (the mirror classifies duplicate deliveries as
+        // REPEATED; the :duel suite pins that classification).
+        host.onForeground()
+        assertEquals(1, peer.pump()) // the peer processes the RESUME and replies
+        assertEquals(1, host.pump()) // the exchange completes: the room is running again
+        assertEquals(DuelSessionPhase.PLAYING, host.session!!.phase)
+        val running = host.uiState.value as DuelRoomUiState.Running
+        assertEquals(pointsBefore, running.ownPoints)
+    }
+
+    @Test
+    fun theRecoveryWindowExpiryInterruptsTheRoomWithoutAWinner() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val clock = FakeClock()
+        val ticker = ManualRecoveryTicker()
+        val (host, _) = runningRoom(
+            hostEndpoint, peerEndpoint, countdown,
+            recoveryClock = clock, recoveryTicker = ticker,
+        )
+
+        host.onBackground() // paused at t = 0 (the fake clock)
+        assertEquals(DuelSessionPhase.LINK_PAUSED, host.session!!.phase)
+
+        // Inside the recovery window the room stays paused: the tick
+        // compares the injected clock against the 3 s / 10 s / 30 s
+        // limits — no wall-clock dependency.
+        clock.advance(29_000)
+        ticker.tick()
+        assertEquals(DuelRoomUiState.Recovering, host.uiState.value)
+        assertEquals(DuelSessionPhase.LINK_PAUSED, host.session!!.phase)
+
+        // The window expires: the session closes itself with the
+        // interrupted result — no winner, retry offered, never an
+        // adjudication by silence (AC-2; docs/DUELS.md «No winner.
+        // Offer a retry»). The seat is never replaced: the result
+        // carries the mirrors' verified content.
+        clock.advance(1_000)
+        ticker.tick()
+        val result = host.uiState.value as DuelRoomUiState.Result
+        assertNull(result.winner)
+        assertEquals(DuelOutcome.NO_VICTORY, result.outcome)
+        assertEquals(DuelReason.INTERRUPTED, result.reason)
+        assertFalse(result.confirmed)
+        assertTrue(result.interrupted)
+        assertTrue(result.offerRetry)
+        assertEquals(0L, result.ownPoints)
+        assertEquals(0L, result.rivalPoints)
+    }
+
+    @Test
+    fun rotationKeepsTheRoomAndItsRecoveryState() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val clock = FakeClock()
+        val ticker = ManualRecoveryTicker()
+        val (host, peer) = runningRoom(
+            hostEndpoint, peerEndpoint, countdown,
+            recoveryClock = clock, recoveryTicker = ticker,
+        )
+        val session = host.session!!
+        assertEquals(1, ticker.startCount)
+
+        // The room goes to the background: paused and recovering.
+        host.onBackground()
+        assertEquals(DuelRoomUiState.Recovering, host.uiState.value)
+
+        // Rotation: the ViewModel survives the recreation — the same
+        // session, the same ticker (started once, never restarted) and
+        // the paused state are kept; nothing is re-created nor
+        // re-negotiated (decision D7: rotation is not a close).
+        assertEquals(session, host.session)
+        assertEquals(1, ticker.startCount)
+        assertEquals(DuelRoomUiState.Recovering, host.uiState.value)
+        assertEquals(DuelSessionPhase.LINK_PAUSED, host.session!!.phase)
+
+        // Coming back to the foreground requests the resync and the
+        // room recovers — the same session, still the same room.
+        host.onForeground()
+        assertEquals(1, peer.pump()) // the peer processes the RESUME and replies
+        host.pump()
+        assertEquals(session, host.session)
+        assertEquals(DuelSessionPhase.PLAYING, host.session!!.phase)
+        assertTrue(host.uiState.value is DuelRoomUiState.Running)
+    }
+
+    @Test
+    fun explicitCloseReleasesTheRecoveryTicker() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val clock = FakeClock()
+        val ticker = ManualRecoveryTicker()
+        val (host, _) = runningRoom(
+            hostEndpoint, peerEndpoint, countdown,
+            recoveryClock = clock, recoveryTicker = ticker,
+        )
+        assertEquals(1, ticker.startCount)
+
+        // An explicit close keeps the T32/T33 release path: the room
+        // closes and the recovery ticker dies with it (decision D7 —
+        // a close is never a pause). The pre-room cleanup of
+        // createRoom already cancelled the (not yet started) ticker
+        // once, so the assertion is the delta per exit.
+        val cancelsBefore = ticker.cancelCount
+        assertEquals(1, cancelsBefore)
+        host.cancel()
+        assertEquals(cancelsBefore + 1, ticker.cancelCount)
+        assertEquals(DuelRoomUiState.Closed, host.uiState.value)
+
+        // Idempotent: a second exit never double-frees.
+        host.cancel()
+        assertEquals(cancelsBefore + 1, ticker.cancelCount)
+    }
+
+    @Test
+    fun theRecoveryTickerStartsExactlyOncePerRoom() {
+        val (hostEndpoint, peerEndpoint) = InMemoryDuelChannel.createPair()
+        val countdown = ManualCountdown()
+        val clock = FakeClock()
+        val ticker = ManualRecoveryTicker()
+        val (host, peer) = runningRoom(
+            hostEndpoint, peerEndpoint, countdown,
+            recoveryClock = clock, recoveryTicker = ticker,
+        )
+        assertEquals(1, ticker.startCount)
+
+        // A pause episode inside the same room never restarts the
+        // ticker: the recovery layer lives and dies with the room.
+        host.onBackground()
+        host.onForeground()
+        peer.pump()
+        host.pump()
+        assertEquals(DuelSessionPhase.PLAYING, host.session!!.phase)
+        assertEquals(1, ticker.startCount)
+    }
+
     @Test
     fun duelResultDoesNotTouchT18Data() {
         // AC-3: the duel result changes no T18 data — the same save
@@ -755,11 +938,15 @@ class DuelRoomViewModelTest {
         endpoint: InMemoryDuelChannel,
         countdown: DuelCountdown = ManualCountdown(),
         roundId: String = "round-1",
+        recoveryClock: DuelClock? = null,
+        recoveryTicker: DuelRecoveryTicker? = null,
     ): DuelRoomViewModel = DuelRoomViewModel(
         channelSource = DuelChannelSource { endpoint },
         campaign = realCampaign(),
         countdown = countdown,
         roundIdProvider = { roundId },
+        recoveryClock = recoveryClock,
+        recoveryTicker = recoveryTicker,
     )
 
     /** Writes the joiner's raw HELLO(v1) from the joiner's endpoint. */
@@ -796,8 +983,13 @@ class DuelRoomViewModelTest {
         hostEndpoint: InMemoryDuelChannel,
         peerEndpoint: InMemoryDuelChannel,
         countdown: ManualCountdown,
+        recoveryClock: DuelClock? = null,
+        recoveryTicker: DuelRecoveryTicker? = null,
     ): Pair<DuelRoomViewModel, DuelSession> {
-        val host = room(hostEndpoint, countdown)
+        val host = room(
+            hostEndpoint, countdown,
+            recoveryClock = recoveryClock, recoveryTicker = recoveryTicker,
+        )
         val peer = DuelSession(
             spec = ChallengeSpec.of(realCampaign(), realLevel(realCampaign(), "L01"), "round-1"),
             localPlayer = DuelPlayer.B,
@@ -868,6 +1060,54 @@ class DuelRoomViewModelTest {
             while (queue.isNotEmpty()) {
                 queue.removeFirst().run()
             }
+        }
+    }
+
+    /**
+     * The fake recovery clock of the T35 tests (issue #35, decision
+     * D1): the tests advance time explicitly — no wall-clock
+     * dependency, the repo norm of deterministic dispatchers.
+     */
+    private class FakeClock : DuelClock {
+
+        var current = 0L
+            private set
+
+        override fun nowMillis(): Long = current
+
+        fun advance(millis: Long) {
+            current += millis
+        }
+    }
+
+    /**
+     * The manual recovery ticker of the T35 tests (issue #35,
+     * decision D7): the tests drive the ticks — the production ticker
+     * is a coroutine on the ViewModel scope and would need wall-clock
+     * time (the DuelCountdown precedent).
+     */
+    private class ManualRecoveryTicker : DuelRecoveryTicker {
+
+        var startCount = 0
+            private set
+
+        var cancelCount = 0
+            private set
+
+        private var onTick: (() -> Unit)? = null
+
+        override fun start(onTick: () -> Unit) {
+            startCount++
+            this.onTick = onTick
+        }
+
+        override fun cancel() {
+            cancelCount++
+            onTick = null
+        }
+
+        fun tick() {
+            onTick?.invoke()
         }
     }
 

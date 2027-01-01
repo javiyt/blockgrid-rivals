@@ -36,14 +36,24 @@ import dev.javiyt.blockgridrivals.engine.EndReason
  *    [DuelMessage.ResultAck]; only a matching comparison presents the
  *    result as confirmed.
  *
- * [DuelMessage.Ping], [DuelMessage.Pong] and [DuelMessage.Resume] are
- * **vocabulary reserved for T35** (docs/tasks/T35.md owns heartbeats,
- * loss detection and recovery): the session accepts the types without
- * any recovery behavior.
+ * Recovery (T35, docs/tasks/T35.md): when a [DuelClock] and
+ * [DuelRecoveryLimits] are injected, [tick] detects the silence of the
+ * link (docs/DUELS.md: 3 s heartbeat, 10 s silence, 30 s recovery
+ * window). On silence the room enters [DuelSessionPhase.LINK_PAUSED]
+ * and every input is suspended; the link recovers through the
+ * [DuelMessage.Ping]/[DuelMessage.Pong] heartbeat and the
+ * [DuelMessage.Resume] exchange (resend of the missing prefixes and
+ * the mirror's dedup: a resent MOVE is REPEATED, never rescored). If
+ * the window expires, [interruption] records the interrupted result
+ * (no winner, retry offered) and the session closes; a forfeit cut
+ * before its confirmation resolves as an unconfirmed abandonment,
+ * never as a local victory.
  *
- * Pure and deterministic: no I/O, no clock, no sockets; the in-memory
- * channel of [InMemoryDuelChannel] is the reference implementation and
- * the real transport (T33+) will implement [DuelChannel].
+ * Pure and deterministic: no I/O, no real clock, no sockets; time
+ * enters only through the injected [DuelClock], so tests drive the
+ * recovery with a fake clock. The in-memory channel of
+ * [InMemoryDuelChannel] is the reference implementation and the real
+ * transport (T33+) implements [DuelChannel].
  */
 enum class DuelSessionPhase {
 
@@ -58,6 +68,13 @@ enum class DuelSessionPhase {
 
     /** The round is running: MOVE/ACK and the close flow. */
     PLAYING,
+
+    /**
+     * The link went silent (T35): inputs are suspended, the heartbeat
+     * keeps probing and the recovery window counts down; a successful
+     * RESUME returns to [PLAYING], an expired window interrupts.
+     */
+    LINK_PAUSED,
 
     /** The result was compared and confirmed; the room is winding down. */
     CLOSING,
@@ -77,11 +94,18 @@ enum class DuelSessionPhase {
  * @param spec the shared challenge (round id, content and fingerprint).
  * @param localPlayer the seat this endpoint owns.
  * @param channel the bidirectional byte channel of this endpoint.
+ * @param clock the monotonic time source of the T35 recovery layer;
+ *   `null` disables heartbeats, silence detection and the recovery
+ *   window (the pre-T35 behaviour), keeping [tick] a no-op.
+ * @param limits the 3 s / 10 s / 30 s recovery timing of docs/DUELS.md
+ *   (only consulted when [clock] is non-null).
  */
 class DuelSession(
     val spec: ChallengeSpec,
     val localPlayer: DuelPlayer,
     private val channel: DuelChannel,
+    private val clock: DuelClock? = null,
+    val limits: DuelRecoveryLimits = DuelRecoveryLimits(),
 ) {
 
     /** The other seat. */
@@ -110,6 +134,14 @@ class DuelSession(
     var lastError: Exception? = null
         private set
 
+    /**
+     * The interrupted result recorded when the T35 recovery window
+     * expired without recovering the link: no winner, retry offered;
+     * `null` while the room runs or when it closed by another path.
+     */
+    var interruption: DuelResult? = null
+        private set
+
     private var selfReady = false
     private var peerReady = false
     private var offeredLocally = false
@@ -117,12 +149,24 @@ class DuelSession(
     private var emittedResult: DuelResult? = null
     private val peerAcks = mutableMapOf<DuelPlayer, Long>()
 
+    // T35 recovery state (only live when [clock] is non-null).
+    private var lastInboundMillis = 0L
+    private var lastOutboundMillis = 0L
+    private var pausedSinceMillis = 0L
+    private var resumeSent = false
+    private var resumeReplySent = false
+    private val resentThrough = mutableMapOf<DuelPlayer, Long>()
+
     init {
         // Identity bound to the admitted channel (docs/DUELS.md): the
         // local seat plays through its own channel, the rival's remote
         // events through the peer channel; neither can be replaced.
         mirror.admit(localPlayer, ChannelId("local-${spec.roundId}"))
         mirror.admit(peerPlayer, ChannelId("peer-${spec.roundId}"))
+        if (clock != null) {
+            lastInboundMillis = clock.nowMillis()
+            lastOutboundMillis = lastInboundMillis
+        }
     }
 
     /** The room mirror: boards, outcomes, logs and the pending prefix. */
@@ -130,6 +174,72 @@ class DuelSession(
 
     /** The largest prefix of [player] the peer confirmed ([DuelMessage.Ack]). */
     fun peerAck(player: DuelPlayer): Long = peerAcks[player] ?: 0L
+
+    // ----------------------------------------------------------------
+    // T35 recovery drive: heartbeat, silence detection, RESUME.
+    // ----------------------------------------------------------------
+
+    /**
+     * Advances the T35 recovery state machine by one non-blocking step
+     * (docs/tasks/T35.md decision D1): the owner (the room ViewModel)
+     * calls it from its own ticker. With no injected [clock] this is a
+     * no-op.
+     *
+     * In [DuelSessionPhase.PLAYING]: after [DuelRecoveryLimits.silenceMillis]
+     * without any traffic the room pauses ([DuelSessionPhase.LINK_PAUSED]);
+     * otherwise, after [DuelRecoveryLimits.heartbeatMillis] of idle time,
+     * a PING probes the link (the peer answers PONG).
+     *
+     * In [DuelSessionPhase.LINK_PAUSED]: the heartbeat keeps probing and
+     * a successful RESUME returns to PLAYING; after
+     * [DuelRecoveryLimits.recoveryMillis] the recovery window expires
+     * and the round is interrupted (see [interruption]).
+     */
+    fun tick() {
+        val now = clock?.nowMillis() ?: return
+        when (phase) {
+            DuelSessionPhase.PLAYING ->
+                if (now - lastInboundMillis >= limits.silenceMillis) {
+                    enterLinkPaused(now)
+                } else if (now - maxOf(lastInboundMillis, lastOutboundMillis) >= limits.heartbeatMillis) {
+                    sendPingSafely()
+                }
+
+            DuelSessionPhase.LINK_PAUSED ->
+                if (now - pausedSinceMillis >= limits.recoveryMillis) {
+                    expireRecovery()
+                } else if (now - maxOf(lastInboundMillis, lastOutboundMillis) >= limits.heartbeatMillis) {
+                    sendPingSafely()
+                }
+
+            else -> Unit // negotiation and close flows never recover
+        }
+    }
+
+    /**
+     * Suspends the inputs for an explicit pause (the app lifecycle of
+     * docs/tasks/T35.md decision D7: the room goes to background while
+     * the round runs). No-op outside [DuelSessionPhase.PLAYING]; the
+     * recovery proceeds through [resumeLink] or the peer's traffic.
+     */
+    fun pauseForBackground() {
+        if (phase != DuelSessionPhase.PLAYING) return
+        enterLinkPaused(clock?.nowMillis() ?: 0L)
+    }
+
+    /**
+     * Requests the recovery of a paused room (the app comes back to the
+     * foreground, or the transport reports the link back): sends one
+     * RESUME per pause episode; the peer replies with its own RESUME
+     * carrying its acks, and the missing prefixes are resent.
+     */
+    fun resumeLink() {
+        if (phase != DuelSessionPhase.LINK_PAUSED) return
+        if (!resumeSent) {
+            resumeSent = true
+            sendResumeSafely()
+        }
+    }
 
     // ----------------------------------------------------------------
     // Drive: read frames and route messages.
@@ -193,6 +303,16 @@ class DuelSession(
      * tests that inject messages directly; [pump] is the normal path.
      */
     fun onMessage(message: DuelMessage) {
+        if (clock != null) {
+            lastInboundMillis = clock.nowMillis()
+            // Any traffic during a pause proves the link is back: ask
+            // for the resync exactly once per episode (the peer's reply
+            // carries its acks).
+            if (phase == DuelSessionPhase.LINK_PAUSED && !resumeSent && message !is DuelMessage.Resume) {
+                resumeSent = true
+                sendResumeSafely()
+            }
+        }
         when (message) {
             is DuelMessage.Hello -> onHello(message)
             is DuelMessage.Accept -> onAccept(message)
@@ -207,8 +327,9 @@ class DuelSession(
             is DuelMessage.ResultAck -> onResultAck(message)
             is DuelMessage.Forfeit -> onForfeit(message)
             is DuelMessage.Leave -> onLeave()
-            // PING/PONG/RESUME: vocabulary reserved for T35, no behavior.
-            is DuelMessage.Ping, is DuelMessage.Pong, is DuelMessage.Resume -> Unit
+            is DuelMessage.Ping -> onPing()
+            is DuelMessage.Pong -> Unit // the inbound timestamp already refreshed
+            is DuelMessage.Resume -> onResume(message)
         }
     }
 
@@ -259,9 +380,16 @@ class DuelSession(
         send(DuelMessage.Finish(spec.roundId))
     }
 
-    /** Express surrender of the local player (docs/DUELS.md). */
+    /**
+     * Express surrender of the local player (docs/DUELS.md). The local
+     * seat remembers its own surrender so the RESULT/RESULT_ACK exchange
+     * can be confirmed; if the confirmation never arrives (the link is
+     * cut first) the room resolves as an unconfirmed abandonment,
+     * never as a local victory (issue #35 AC-3).
+     */
     fun sendForfeit() {
         require(phase == DuelSessionPhase.PLAYING) { "FORFEIT needs a running round, phase is $phase" }
+        forfeitBy = localPlayer
         send(DuelMessage.Forfeit(localPlayer))
     }
 
@@ -306,7 +434,7 @@ class DuelSession(
     private fun onOffer(message: DuelMessage.Offer) {
         when (phase) {
             DuelSessionPhase.NEGOTIATING, DuelSessionPhase.CLOSED -> return // out of order
-            DuelSessionPhase.PLAYING, DuelSessionPhase.CLOSING -> {
+            DuelSessionPhase.PLAYING, DuelSessionPhase.LINK_PAUSED, DuelSessionPhase.CLOSING -> {
                 send(DuelMessage.Reject("unexpected-offer"))
                 close()
                 return
@@ -380,8 +508,18 @@ class DuelSession(
                 // Confirm the largest applied prefix (duplicates ack without reapplying).
                 send(DuelMessage.Ack(message.player, message.roundId, mirror.ack(message.player)))
 
-            MoveClassification.SEQUENCE_SLOT, MoveClassification.CONFLICT, MoveClassification.ILLEGAL ->
-                Unit // the pending prefix is requested through RESUME (T35); conflicts pause
+            MoveClassification.SEQUENCE_SLOT ->
+                Unit // the pending prefix is requested through the T35 RESUME resend
+
+            MoveClassification.CONFLICT -> {
+                // Two different actions with the same number: the
+                // histories diverge. Freeze and cancel without
+                // adjudicating (issue #35 AC-4): no RESULT is emitted.
+                lastError = DuelMessageException("move conflict: the histories diverge")
+                close()
+            }
+
+            MoveClassification.ILLEGAL -> Unit // rejected without touching the state
         }
         resolveDeferredFinish()
     }
@@ -469,13 +607,53 @@ class DuelSession(
     }
 
     private fun onForfeit(message: DuelMessage.Forfeit) {
-        if (phase != DuelSessionPhase.PLAYING) return
+        // A surrender also lands during a pause (T35): the receipt is
+        // still confirmed through RESULT/RESULT_ACK, and if that
+        // confirmation never arrives the expiry path resolves it as an
+        // unconfirmed abandonment (issue #35 AC-3).
+        if (phase != DuelSessionPhase.PLAYING && phase != DuelSessionPhase.LINK_PAUSED) return
         if (message.player != peerPlayer) return
-        if (resultEmitted) return
+        if (resultEmitted) return // a duplicated FORFEIT yields a single result
         // Express surrender: the receipt is confirmed through the
         // RESULT/RESULT_ACK exchange (docs/DUELS.md).
         forfeitBy = peerPlayer
         emitResult()
+    }
+
+    private fun onPing() {
+        // The heartbeat of docs/DUELS.md: answer while the room is
+        // running or paused; the inbound timestamp already refreshed.
+        if (phase != DuelSessionPhase.PLAYING && phase != DuelSessionPhase.LINK_PAUSED) return
+        sendPongSafely()
+    }
+
+    private fun onResume(message: DuelMessage.Resume) {
+        if (phase != DuelSessionPhase.PLAYING && phase != DuelSessionPhase.LINK_PAUSED) return
+        if (message.roundId != spec.roundId) return // foreign round
+        if (mirror.isPaused(localPlayer) || mirror.isPaused(peerPlayer)) {
+            // The exchanged prefixes revealed divergent histories: freeze
+            // and cancel without adjudicating (issue #35 AC-4).
+            lastError = DuelMessageException("resume discrepancy: the histories diverge")
+            close()
+            return
+        }
+        resendMissing(message)
+        if (phase == DuelSessionPhase.LINK_PAUSED) {
+            phase = DuelSessionPhase.PLAYING
+            pausedSinceMillis = 0L
+            if (clock != null) {
+                val now = clock.nowMillis()
+                lastInboundMillis = now
+                lastOutboundMillis = now
+            }
+        }
+        // One reply per episode: it carries our acks so the recovering
+        // side can decide its own resends. The one-shot budget keeps the
+        // exchange bounded (no ping-pong while moves are in flight).
+        if (!resumeReplySent) {
+            resumeReplySent = true
+            sendResumeSafely()
+        }
     }
 
     private fun onLeave() {
@@ -487,6 +665,99 @@ class DuelSession(
     // ----------------------------------------------------------------
     // Close flow.
     // ----------------------------------------------------------------
+
+    /** Moves the room into [DuelSessionPhase.LINK_PAUSED] and resets the episode. */
+    private fun enterLinkPaused(now: Long) {
+        phase = DuelSessionPhase.LINK_PAUSED
+        pausedSinceMillis = now
+        resumeSent = false
+        resumeReplySent = false
+        resentThrough.clear()
+        lastOutboundMillis = now
+    }
+
+    /**
+     * The recovery window expired: record the interrupted result and
+     * close. A forfeit cut before its confirmation resolves as an
+     * unconfirmed abandonment (no winner); otherwise the round was
+     * interrupted (issue #35 AC-2/AC-3). No RESULT is emitted on the
+     * wire: the outcome is local, and the peer decides its own.
+     */
+    private fun expireRecovery() {
+        val report = DuelReport(
+            a = mirror.outcome(DuelPlayer.A),
+            b = mirror.outcome(DuelPlayer.B),
+            abandonment = forfeitBy?.let { Abandonment(by = it, confirmed = false) },
+            interrupted = forfeitBy == null,
+        )
+        interruption = resolveDuel(report)
+        close()
+    }
+
+    /**
+     * Resends the moves of each player the peer has not confirmed yet
+     * (the RESUME carries the peer's acks). The resend high-water
+     * ([resentThrough]) bounds the work: a repeated RESUME never
+     * resends the same prefix twice, and the mirror classifies any
+     * duplicate delivery as REPEATED (never rescored).
+     */
+    private fun resendMissing(message: DuelMessage.Resume) {
+        for (player in listOf(DuelPlayer.A, DuelPlayer.B)) {
+            val reported = if (player == DuelPlayer.A) message.lastAckA else message.lastAckB
+            val applied = mirror.ack(player)
+            val from = maxOf(reported, resentThrough[player] ?: 0L) + 1L
+            if (applied < from) continue
+            val missing = mirror.log(player).batches().flatten().filter { it.sequence in from..applied }
+            for (event in missing) {
+                send(
+                    DuelMessage.Move(
+                        player = event.player,
+                        roundId = event.roundId,
+                        sequence = event.sequence,
+                        slot = event.slot,
+                        row = event.row,
+                        column = event.column,
+                    ),
+                )
+            }
+            resentThrough[player] = applied
+        }
+    }
+
+    /** Sends a RESUME without letting a dead channel interrupt the tick. */
+    private fun sendResumeSafely() {
+        try {
+            send(
+                DuelMessage.Resume(
+                    roundId = spec.roundId,
+                    lastAckA = mirror.ack(DuelPlayer.A),
+                    lastAckB = mirror.ack(DuelPlayer.B),
+                ),
+            )
+        } catch (_: Exception) {
+            // The channel is already failing; the recovery window decides
+            // the outcome (pump records the error separately).
+        }
+    }
+
+    /** Sends the heartbeat PING without letting a dead channel interrupt the tick. */
+    private fun sendPingSafely() {
+        try {
+            send(DuelMessage.Ping)
+        } catch (_: Exception) {
+            // The channel is already failing; the recovery window decides
+            // the outcome (pump records the error separately).
+        }
+    }
+
+    /** Answers a PING with a PONG on a live channel. */
+    private fun sendPongSafely() {
+        try {
+            send(DuelMessage.Pong)
+        } catch (_: Exception) {
+            // Same as the PING: the recovery window decides.
+        }
+    }
 
     /** Emits the canonical RESULT of the current mirrored state. */
     private fun emitResult() {
@@ -538,6 +809,9 @@ class DuelSession(
      */
     private fun send(message: DuelMessage) {
         channel.write(DuelFrameCodec.encode(DuelMessageCodec.encode(message)))
+        if (clock != null) {
+            lastOutboundMillis = clock.nowMillis()
+        }
     }
 
     private fun fail(error: Exception) {

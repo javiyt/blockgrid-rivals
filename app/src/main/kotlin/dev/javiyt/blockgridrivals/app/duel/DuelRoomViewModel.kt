@@ -12,10 +12,12 @@ import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
 import dev.javiyt.blockgridrivals.duel.DuelChannel
 import dev.javiyt.blockgridrivals.duel.DuelChannelOverflowException
+import dev.javiyt.blockgridrivals.duel.DuelClock
 import dev.javiyt.blockgridrivals.duel.DuelFrameCodec
 import dev.javiyt.blockgridrivals.duel.DuelMessage
 import dev.javiyt.blockgridrivals.duel.DuelMessageCodec
 import dev.javiyt.blockgridrivals.duel.DuelPlayer
+import dev.javiyt.blockgridrivals.duel.DuelRecoveryLimits
 import dev.javiyt.blockgridrivals.duel.DuelReport
 import dev.javiyt.blockgridrivals.duel.DuelResult
 import dev.javiyt.blockgridrivals.duel.DuelSession
@@ -87,10 +89,31 @@ class DuelRoomViewModel(
      * transport threads — every room mutation runs under [roomLock].
      */
     private val lanTransport: LanTransport? = null,
+    /**
+     * The T35 recovery clock (docs/tasks/T35.md decision D1/D7):
+     * `null` keeps the pre-T35 behaviour (no heartbeats, no silence
+     * detection, no recovery window); production injects a monotonic
+     * `System.nanoTime()`-based adapter. The tests inject a fake
+     * clock and a manual [DuelRecoveryTicker].
+     */
+    private val recoveryClock: DuelClock? = null,
+    /** The 3 s / 10 s / 30 s recovery limits (only consulted with a clock). */
+    private val recoveryLimits: DuelRecoveryLimits = DuelRecoveryLimits(),
+    /** The injectable recovery ticker seam (D7); defaults to the scope-based ticker. */
+    recoveryTicker: DuelRecoveryTicker? = null,
 ) : ViewModel(), LanTransportListener {
 
     /** The countdown seam (D6): manual in tests, scope-based in production. */
     private val countdown: DuelCountdown = countdown ?: CoroutineDuelCountdown(viewModelScope)
+
+    /**
+     * The T35 recovery ticker (decision D7): the injected manual ticker
+     * in tests, the scope-based one in production. Without a recovery
+     * clock the room has no recovery layer and the ticker stays `null`
+     * (the pre-T35 behaviour the existing tests pin).
+     */
+    private val recovery: DuelRecoveryTicker? =
+        recoveryTicker ?: recoveryClock?.let { CoroutineDuelRecoveryTicker(viewModelScope) }
 
     private val _uiState = MutableStateFlow<DuelRoomUiState>(DuelRoomUiState.Lobby)
 
@@ -184,7 +207,13 @@ class DuelRoomViewModel(
         synchronized(roomLock) {
             releaseRoom()
             val spec = ChallengeSpec.of(campaign, level, roundIdProvider())
-            session = DuelSession(spec = spec, localPlayer = DuelPlayer.A, channel = opened)
+            session = DuelSession(
+                spec = spec,
+                localPlayer = DuelPlayer.A,
+                channel = opened,
+                clock = recoveryClock,
+                limits = recoveryLimits,
+            )
             activeSpec = spec
             channel = opened
             codec = DuelFrameCodec()
@@ -298,6 +327,40 @@ class DuelRoomViewModel(
     }
 
     // ----------------------------------------------------------------
+    // T35 (issue #35, decision D7): the app lifecycle of the recovery.
+    // Rotation never touches the room (the ViewModel survives the
+    // recreation and the session keeps its state); an explicit close
+    // keeps the T32/T33 release path; only the background pause and
+    // the foreground resume hook the recovery layer.
+    // ----------------------------------------------------------------
+
+    /**
+     * The room goes to the background while the round runs: the
+     * session pauses ([DuelSessionPhase.LINK_PAUSED]), the inputs are
+     * suspended and the recovery window counts down. No-op outside a
+     * running round; pausing twice never double-pauses.
+     */
+    fun onBackground() {
+        synchronized(roomLock) {
+            session?.takeIf { it.phase == DuelSessionPhase.PLAYING }?.pauseForBackground()
+            syncState()
+        }
+    }
+
+    /**
+     * The room comes back to the foreground: a paused session requests
+     * the resync ([DuelSession.resumeLink]); the room returns to
+     * [DuelRoomUiState.Running] when the RESUME exchange completes.
+     * No-op outside a paused room.
+     */
+    fun onForeground() {
+        synchronized(roomLock) {
+            session?.takeIf { it.phase == DuelSessionPhase.LINK_PAUSED }?.resumeLink()
+            syncState()
+        }
+    }
+
+    // ----------------------------------------------------------------
     // T33 (issue #33): the LAN transport callbacks. They arrive on
     // transport threads; every room mutation runs under [roomLock] and
     // every failure is a recoverable error (AC-2: never a dead end).
@@ -366,7 +429,13 @@ class DuelRoomViewModel(
                 // The host seat (A): the session is built with the
                 // paired channel; the room waits for the rival HELLO.
                 pendingHostSpec = null
-                session = DuelSession(spec = hostSpec, localPlayer = DuelPlayer.A, channel = channel)
+                session = DuelSession(
+                    spec = hostSpec,
+                    localPlayer = DuelPlayer.A,
+                    channel = channel,
+                    clock = recoveryClock,
+                    limits = recoveryLimits,
+                )
                 activeSpec = hostSpec
                 this.channel = channel
                 codec = DuelFrameCodec()
@@ -615,7 +684,12 @@ class DuelRoomViewModel(
                     // from the offered fingerprint; a level must match
                     // the local catalog, otherwise the catalog is
                     // outdated (AC-4 incompatibility).
-                    val built = joiner?.sessionFor(channel ?: return, message)
+                    val built = joiner?.sessionFor(
+                        channel = channel ?: return,
+                        offer = message,
+                        clock = recoveryClock,
+                        limits = recoveryLimits,
+                    )
                         ?: run {
                             rejectRoom(DuelRoomUiState.Incompatible("level-not-in-catalog"))
                             return
@@ -678,13 +752,19 @@ class DuelRoomViewModel(
 
             is DuelMessage.Ack, is DuelMessage.Finish,
             is DuelMessage.Result, is DuelMessage.ResultAck, is DuelMessage.Forfeit,
-            is DuelMessage.Leave, is DuelMessage.Ping, is DuelMessage.Pong,
-            is DuelMessage.Resume,
+            is DuelMessage.Leave,
             -> {
                 // The session keeps its mirror current and routes the
                 // close flow (FINISH/RESULT/RESULT_ACK: the canonical
                 // result is compared before it is presented as
-                // confirmed); PING/PONG/RESUME stay reserved for T35.
+                // confirmed).
+                session?.onMessage(message)
+            }
+
+            is DuelMessage.Ping, is DuelMessage.Pong, is DuelMessage.Resume -> {
+                // T35 (issue #35): the recovery vocabulary — the
+                // heartbeat answers the peer's PING and the RESUME
+                // exchange resyncs the histories after a pause.
                 session?.onMessage(message)
             }
         }
@@ -703,6 +783,10 @@ class DuelRoomViewModel(
             // trigger, and the `started` gate keeps one countdown per
             // room (the session already guarantees a single START).
             started = true
+            // T35 (issue #35): the recovery ticker starts with the
+            // round — the same once-per-room transition — and dies
+            // with the room (releaseRoom).
+            beginRecovery()
             beginCountdown()
             return
         }
@@ -789,6 +873,13 @@ class DuelRoomViewModel(
                     }
                 }
 
+            DuelSessionPhase.LINK_PAUSED ->
+                // T35 (issue #35): the link went silent — the room is
+                // paused, the inputs suspended and the recovery window
+                // counting down; the result, when it comes, is the
+                // interrupted one (never an adjudication by silence).
+                DuelRoomUiState.Recovering
+
             DuelSessionPhase.CLOSING -> {
                 // The round is over and the canonical result was
                 // compared: the confirmed result of both boards
@@ -802,7 +893,17 @@ class DuelRoomViewModel(
                 }
             }
 
-            DuelSessionPhase.CLOSED -> DuelRoomUiState.Closed
+            DuelSessionPhase.CLOSED -> {
+                // T35 (issue #35): a recovery-window expiry closes the
+                // session with the interrupted result — no winner, retry
+                // offered (docs/DUELS.md «No winner. Offer a retry»).
+                val interruption = current.interruption
+                if (interruption != null) {
+                    resultStateOf(current, interruption, confirmed = false, interrupted = true)
+                } else {
+                    DuelRoomUiState.Closed
+                }
+            }
         }
     }
 
@@ -859,6 +960,26 @@ class DuelRoomViewModel(
     }
 
     /**
+     * Starts the T35 recovery ticker once per room (issue #35,
+     * decision D7): every tick steps [DuelSession.tick] under
+     * [roomLock] (the heartbeat, the silence pause and the recovery
+     * window are pure comparisons against the injected clock) and
+     * republishes the room state — a pause shows
+     * [DuelRoomUiState.Recovering], an expiry the interrupted result.
+     */
+    private fun beginRecovery() {
+        val ticker = recovery ?: return
+        ticker.start(
+            onTick = {
+                synchronized(roomLock) {
+                    session?.tick()
+                    syncState()
+                }
+            },
+        )
+    }
+
+    /**
      * Pins a terminal state and closes the channel. The session
      * reference stays observable (its phase is CLOSED after a protocol
      * rejection, and the spec keeps the unchanged content — the
@@ -902,6 +1023,13 @@ class DuelRoomViewModel(
         val state = when {
             confirmed != null ->
                 resultStateOf(current, confirmed, confirmed = true, interrupted = false)
+
+            // T35 (issue #35): the recovery window expired and the
+            // session closed itself with the interrupted result — the
+            // room ends on that result even if the pump observes the
+            // channel closing afterwards.
+            current.interruption != null ->
+                resultStateOf(current, current.interruption!!, confirmed = false, interrupted = true)
 
             current.phase == DuelSessionPhase.PLAYING -> {
                 // The round was in play and the confirmation never
@@ -993,6 +1121,7 @@ class DuelRoomViewModel(
     /** Releases every room resource; idempotent (close() guards). */
     private fun releaseRoom() {
         countdown.cancel()
+        recovery?.cancel()
         session?.close()
         channel?.close()
         session = null
@@ -1028,6 +1157,8 @@ class DuelRoomViewModel(
         private val campaign: Campaign,
         private val roundIdProvider: () -> String = { UUID.randomUUID().toString() },
         private val lanTransport: LanTransport? = null,
+        /** T35 (issue #35): the recovery clock; `null` keeps the pre-T35 behaviour. */
+        private val recoveryClock: DuelClock? = null,
     ) : ViewModelProvider.Factory {
 
         @Suppress("UNCHECKED_CAST")
@@ -1040,6 +1171,7 @@ class DuelRoomViewModel(
                 campaign = campaign,
                 roundIdProvider = roundIdProvider,
                 lanTransport = lanTransport,
+                recoveryClock = recoveryClock,
             ) as T
         }
     }

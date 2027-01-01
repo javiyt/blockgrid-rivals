@@ -318,4 +318,6 @@
     <string name="duel_reason_interrupted">The connection dropped before the result could be compared.</string>
     <string name="duel_result_confirmed">Result confirmed on both phones</string>
     <string name="duel_result_pending">The result is pending: the confirmation has not arrived. It will not be decided by silence.</string>
+    <string name="duel_recovering">Recovering the connection</string>
+    <string name="duel_recovering_explanation">The link went silent. The duel is paused and your moves are safe: it resumes when the connection recovers. If it does not come back within the recovery window, the round is interrupted with no winner.</string>
 </resources>
