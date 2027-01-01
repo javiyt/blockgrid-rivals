@@ -156,6 +156,36 @@ On an x86_64 host or runner, swap the image for `system-images;android-34;google
 
 **Evidence required (AC-1)**: Document before/after with screenshots or logs showing data preservation. Record commit, version, variant, SHA-256, tested device, and open failures (AC-3).
 
+## Journey: two phones over the router's WiFi (manual, T33)
+
+The LAN duel (issue #33) needs **two physical phones** on the same router: NSD discovery is mDNS multicast, which the emulator's NAT does not reproduce, and the in-person fingerprint comparison is a human step. The automated coverage stops one layer below: `DuelLanJourneyTest` (instrumented) pins the LAN panels and the automatic pump loop, and the JVM `duel.lan` suite pins the real sockets, the real pairing and the real TLS on localhost.
+
+**Prerequisites**: two physical Android phones (minSdk 26) joined to the same router WiFi; internet is **not** required (the room must work without it); the debug APK installed on both (`./gradlew :app:assembleDebug` then `adb install`).
+
+1. **Phone A creates the room**: open the app → Duel → select L01 → *Create room*. The hosting panel shows the manual address (`ip:port`) and the room SHA-256 fingerprint.
+2. **Phone B joins**: open the app → Duel → *Join room*. With discovery working, the room appears in the list; otherwise type the manual address from phone A (the AC-3 path — this works even when NSD is blocked).
+3. **Compare the fingerprints in person**: both phones show the verifying-pairing panel with the two full fingerprints. If they match, *Confirm* on both phones. If they do not match, *Reject* — both phones must show a recoverable error, never a dead end.
+4. **Play**: the countdown runs and both phones reach Ready; place a move — the L01 proposal crosses the LAN.
+5. **Close the room** (phone A cancels or leaves): the room must stop being announced — phone B no longer sees it, and joining the old address fails with a recoverable `host-unavailable`.
+
+**Recovery cases (AC-2)** — each one must end in a recoverable error with a reason and a way out («Try again» / Home):
+
+- Deny the local-network access prompt on either phone.
+- Reject the pairing on either phone (the other side winds down too).
+- Join the address of a room that is already closed (`host-unavailable`).
+- Drop the WiFi mid-room (`network-lost`).
+
+**Diagnosis when discovery finds nothing (AC-4)**:
+
+1. Confirm both phones are on the **same SSID and band**; many routers enable *AP/client isolation*, which blocks phone-to-phone traffic — that is a router setting and **out of T33 scope** (do not change it; record it as an environment finding).
+2. Confirm the network does not block mDNS multicast (`224.0.0.251:5353`); guest networks often do.
+3. Fall back to the **manual address** (AC-3): the hosting panel shows `ip:port`; the host IP is also visible in the phone's WiFi settings or via `adb shell ip addr show wlan0`.
+4. Check the registration from the host phone: `adb shell dumpsys nsd` (the `_blockgrid._tcp.` registration must be listed while the room is open, and gone after closing).
+5. Check reachability: `adb shell ping <host-ip>` from the joiner phone.
+6. Record every step, the firmware, the router model and the outcome in the issue.
+
+**Pending physical cases (AC-1)**: two devices on the same router without internet reaching Ready and transmitting the L01 proposal. This journey is the place to record them; until a two-phone run is executed, the AC-1 claim stays *pending manual verification* — the emulator suite cannot prove it.
+
 ## Where each journey is verified
 
 | Journey | Verification |
@@ -166,4 +196,5 @@ On an x86_64 host or runner, swap the image for `system-images;android-34;google
 | Activity recreation vs process kill | `RecreationJourneyTest` (automated) + `GameViewModelSaveTest` (JVM) |
 | Tutorial skip, drag in Free/Adventure, error/rejection, cross, pause, terminal + reset | the eight existing journey files (automated; see the suite report) |
 | Process death in the background | **this manual journey** |
+| Two phones over the router's WiFi (T33, AC-1) | **the T33 manual journey above** (pending two physical phones); UI states in `DuelLanJourneyTest`, sockets/pairing/TLS in the JVM `duel.lan` suite |
 | Update over previous beta (data preservation) | **this manual journey** (T28) |

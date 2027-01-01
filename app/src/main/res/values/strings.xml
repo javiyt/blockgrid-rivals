@@ -267,4 +267,27 @@
     <string name="duel_room_full">Room full</string>
     <string name="duel_room_full_explanation">A third participant cannot enter. The room keeps its two players.</string>
     <string name="duel_closed">Room closed</string>
+    <!-- T33 (docs/tasks/T33.md, issue #33): the LAN connection states.
+         Every failure is a recoverable error (AC-2) and the manual
+         ip:port path stays available when discovery is blocked (AC-3). -->
+    <string name="duel_preparing">Opening the room</string>
+    <string name="duel_preparing_explanation">Binding the local port and announcing the room on the WiFi network.</string>
+    <string name="duel_hosting">Room open</string>
+    <string name="duel_hosting_explanation">Two phones on the same WiFi network can join this room.</string>
+    <string name="duel_hosting_address">Address: %1$s</string>
+    <string name="duel_hosting_fingerprint">Fingerprint: %1$s</string>
+    <string name="duel_discovery_blocked">Automatic discovery is blocked by the network. Share the address to join manually.</string>
+    <string name="duel_discovering">Looking for rooms</string>
+    <string name="duel_discovering_explanation">Rooms on the local network appear here. Or enter the address of a room.</string>
+    <string name="duel_manual_address_label">Room address (ip:port)</string>
+    <string name="duel_manual_join">Join address</string>
+    <string name="duel_verifying_pairing">Verify the pairing</string>
+    <string name="duel_verifying_explanation">Compare the fingerprints on both phones. Confirm only if they match.</string>
+    <string name="duel_self_fingerprint">This phone: %1$s</string>
+    <string name="duel_peer_fingerprint">Other phone: %1$s</string>
+    <string name="duel_confirm_pairing">Fingerprints match</string>
+    <string name="duel_reject_pairing">Fingerprints differ</string>
+    <string name="duel_connection_failed">Connection failed</string>
+    <string name="duel_connection_failed_explanation">The room could not connect. Check the WiFi network and try again.</string>
+    <string name="duel_try_again">Try again</string>
 </resources>

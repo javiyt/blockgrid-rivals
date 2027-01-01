@@ -3,6 +3,11 @@ package dev.javiyt.blockgridrivals.app.duel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.javiyt.blockgridrivals.app.duel.lan.LanDuelChannel
+import dev.javiyt.blockgridrivals.app.duel.lan.LanTransport
+import dev.javiyt.blockgridrivals.app.duel.lan.LanTransportListener
+import dev.javiyt.blockgridrivals.app.duel.lan.ManualAddress
+import dev.javiyt.blockgridrivals.app.duel.lan.RoomPairing
 import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
 import dev.javiyt.blockgridrivals.duel.DuelChannel
@@ -17,6 +22,13 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * The recoverable cause of a malformed manual address (T33, issue
+ * #33, AC-2): the text is not a strict `ip:port`, so the room never
+ * guesses an address — it reports the error and keeps the way out.
+ */
+internal const val REASON_INVALID_ADDRESS: String = "invalid-address"
 
 /**
  * The local duel room of docs/tasks/T32.md (issue #32): it owns the
@@ -43,6 +55,17 @@ import kotlinx.coroutines.flow.asStateFlow
  * inject a manual ticker. T34 (#34) owns placement; T35 owns the
  * recovery clock.
  *
+ * T33 (docs/tasks/T33.md, issue #33) supplies the real transport: the
+ * optional [lanTransport] seam (the [LanTransport] interface,
+ * production: the NSD + TCP + TLS adapter). With a transport present,
+ * [createRoom] opens the room over the LAN (NSD announcement plus the
+ * manual `ip:port` path) and [joinRoom] browses for rooms; the
+ * verified pairing of docs/DUELS.md publishes
+ * [DuelRoomUiState.VerifyingPairing] and every failure is a
+ * recoverable [DuelRoomUiState.ConnectionFailed] (AC-2). Without a
+ * transport the T32 behaviour is untouched — the tests keep injecting
+ * a [DuelChannelSource] with a simulated channel.
+ *
  * Second-ViewModel precedent: [dev.javiyt.blockgridrivals.app.TutorialViewModel]
  * (constructor injection, its own Factory).
  */
@@ -52,7 +75,14 @@ class DuelRoomViewModel(
     val campaign: Campaign,
     countdown: DuelCountdown? = null,
     private val roundIdProvider: () -> String = { UUID.randomUUID().toString() },
-) : ViewModel() {
+    /**
+     * The LAN transport of T33 (#33): `null` keeps the T32 behaviour
+     * (the simulated channel of the tests); production injects the
+     * NSD + TCP + TLS adapter. The transport callbacks arrive on
+     * transport threads — every room mutation runs under [roomLock].
+     */
+    private val lanTransport: LanTransport? = null,
+) : ViewModel(), LanTransportListener {
 
     /** The countdown seam (D6): manual in tests, scope-based in production. */
     private val countdown: DuelCountdown = countdown ?: CoroutineDuelCountdown(viewModelScope)
@@ -61,6 +91,13 @@ class DuelRoomViewModel(
 
     /** The room state consumed by the UI. */
     val uiState: StateFlow<DuelRoomUiState> = _uiState.asStateFlow()
+
+    /**
+     * True when the room runs over the LAN transport (T33, issue
+     * #33). The screen drives the pump loop only for a LAN room; the
+     * T32 tests keep the manual, deterministic pump (decision D6).
+     */
+    val lanBacked: Boolean = lanTransport != null
 
     /**
      * The live session, exposed for the board render (its immutable
@@ -83,6 +120,21 @@ class DuelRoomViewModel(
     private var selfConfirmed = false
     private var peerConfirmed = false
 
+    // T33 (issue #33): the LAN room state.
+
+    /** Locks every room mutation: the UI thread and the transport threads. */
+    private val roomLock = Any()
+
+    /** True while a LAN room is open (hosting, discovering or pairing). */
+    private var lanActive = false
+
+    /** The pinned host proposal, held until the pairing delivers the channel. */
+    private var pendingHostSpec: ChallengeSpec? = null
+
+    init {
+        lanTransport?.setListener(this)
+    }
+
     // ----------------------------------------------------------------
     // Room actions.
     // ----------------------------------------------------------------
@@ -93,27 +145,46 @@ class DuelRoomViewModel(
      * proposal — is pinned at creation (decision D4; the in-room
      * proposal is immutable).
      *
-     * @return false when the level is unknown or no channel source is
-     *   available (production until T33); the state never changes on
-     *   failure.
+     * With a [lanTransport] present (T33, issue #33) the room opens
+     * over the LAN: the ephemeral port is bound, the NSD announcement
+     * starts ([DuelRoomUiState.PreparingRoom] → [DuelRoomUiState.Hosting])
+     * and the session is built when the verified pairing delivers the
+     * channel. Without it, the T32 path opens the local channel of the
+     * [DuelChannelSource].
+     *
+     * @return false when the level is unknown or no channel can serve
+     *   the room; the state never changes on failure.
      */
     fun createRoom(levelId: String): Boolean {
         val level = campaign.levels.firstOrNull { it.id == levelId } ?: return false
+        val transport = lanTransport
+        if (transport != null) {
+            synchronized(roomLock) {
+                releaseRoom()
+                pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
+                lanActive = true
+                publish(DuelRoomUiState.PreparingRoom)
+            }
+            transport.host()
+            return true
+        }
         val opened = channelSource?.openLocalChannel() ?: return false
-        releaseRoom()
-        val spec = ChallengeSpec.of(campaign, level, roundIdProvider())
-        session = DuelSession(spec = spec, localPlayer = DuelPlayer.A, channel = opened)
-        activeSpec = spec
-        channel = opened
-        codec = DuelFrameCodec()
-        joiner = null
-        isHost = true
-        pinned = null
-        started = false
-        countdownActive = false
-        selfConfirmed = false
-        peerConfirmed = false
-        publish(DuelRoomUiState.WaitingForPeer)
+        synchronized(roomLock) {
+            releaseRoom()
+            val spec = ChallengeSpec.of(campaign, level, roundIdProvider())
+            session = DuelSession(spec = spec, localPlayer = DuelPlayer.A, channel = opened)
+            activeSpec = spec
+            channel = opened
+            codec = DuelFrameCodec()
+            joiner = null
+            isHost = true
+            pinned = null
+            started = false
+            countdownActive = false
+            selfConfirmed = false
+            peerConfirmed = false
+            publish(DuelRoomUiState.WaitingForPeer)
+        }
         return true
     }
 
@@ -121,28 +192,220 @@ class DuelRoomViewModel(
      * Joins an open room as the joiner (seat [DuelPlayer.B]): writes
      * the raw HELLO(v1) and waits for the OFFER (bootstrap D5).
      *
-     * @return false when no channel source is available; the state
-     *   never changes on failure.
+     * With a [lanTransport] present (T33, issue #33) the joiner browses
+     * for rooms ([DuelRoomUiState.Discovering]); the manual `ip:port`
+     * path stays available through [joinRoomManually] — the path of
+     * AC-3 when discovery is blocked. Without it, the T32 path opens
+     * the local channel of the [DuelChannelSource].
+     *
+     * @return false when no channel can serve the room; the state never
+     *   changes on failure.
      */
     fun joinRoom(): Boolean {
+        val transport = lanTransport
+        if (transport != null) {
+            synchronized(roomLock) {
+                releaseRoom()
+                lanActive = true
+                publish(DuelRoomUiState.Discovering(discoveryBlocked = false))
+            }
+            transport.discover()
+            return true
+        }
         val opened = channelSource?.openLocalChannel() ?: return false
-        releaseRoom()
-        session = null
-        activeSpec = null
-        channel = opened
-        codec = DuelFrameCodec()
-        val duelJoiner = DuelJoiner(campaign)
-        joiner = duelJoiner
-        pendingAccept = null
-        isHost = false
-        pinned = null
-        started = false
-        countdownActive = false
-        selfConfirmed = false
-        peerConfirmed = false
-        duelJoiner.open(opened)
-        publish(DuelRoomUiState.Joining)
+        synchronized(roomLock) {
+            releaseRoom()
+            session = null
+            activeSpec = null
+            channel = opened
+            codec = DuelFrameCodec()
+            val duelJoiner = DuelJoiner(campaign)
+            joiner = duelJoiner
+            pendingAccept = null
+            isHost = false
+            pinned = null
+            started = false
+            countdownActive = false
+            selfConfirmed = false
+            peerConfirmed = false
+            duelJoiner.open(opened)
+            publish(DuelRoomUiState.Joining)
+        }
         return true
+    }
+
+    /**
+     * Joins the room at the manual `ip:port` of docs/tasks/T33.md
+     * (issue #33, AC-3): the path that works when NSD discovery is
+     * blocked but local connectivity is available.
+     *
+     * @return false when the text is not a strict `ip:port` — the
+     *   room publishes the recoverable [DuelRoomUiState.ConnectionFailed]
+     *   (AC-2: never a dead end) — or when no [lanTransport] is
+     *   present; the state never changes on a false return.
+     */
+    fun joinRoomManually(text: String): Boolean {
+        val address = ManualAddress.parse(text)
+        if (address == null) {
+            publish(DuelRoomUiState.ConnectionFailed(REASON_INVALID_ADDRESS))
+            return false
+        }
+        val transport = lanTransport ?: return false
+        synchronized(roomLock) {
+            releaseRoom()
+            lanActive = true
+            publish(DuelRoomUiState.PreparingRoom)
+        }
+        transport.joinManual(address)
+        return true
+    }
+
+    /**
+     * Confirms the in-person pairing (docs/DUELS.md, issue #33): the
+     * two seats compared the fingerprints of [DuelRoomUiState.VerifyingPairing]
+     * and they match. The handshake continues on the transport thread;
+     * the room publishes the channel or a recoverable error.
+     */
+    fun confirmPairing() {
+        lanTransport?.confirmPairing()
+    }
+
+    /**
+     * Rejects the in-person pairing (issue #33, AC-2): the attempt
+     * winds down — the announcement stops and the room publishes the
+     * recoverable [DuelRoomUiState.ConnectionFailed] — never a dead
+     * end.
+     */
+    fun rejectPairing() {
+        lanTransport?.rejectPairing()
+        synchronized(roomLock) {
+            if (!lanActive) return
+            lanActive = false
+            publish(DuelRoomUiState.ConnectionFailed(RoomPairing.REASON_PAIRING_REJECTED))
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // T33 (issue #33): the LAN transport callbacks. They arrive on
+    // transport threads; every room mutation runs under [roomLock] and
+    // every failure is a recoverable error (AC-2: never a dead end).
+    // ----------------------------------------------------------------
+
+    override fun onHosting(manualAddress: String, selfFingerprint: String, discoveryBlocked: Boolean) {
+        synchronized(roomLock) {
+            if (!lanActive || pinned != null) return
+            publish(
+                DuelRoomUiState.Hosting(
+                    manualAddress = manualAddress,
+                    fingerprint = selfFingerprint,
+                    discoveryBlocked = discoveryBlocked,
+                ),
+            )
+        }
+    }
+
+    override fun onHostingFailed(reason: String) {
+        failConnection(reason)
+    }
+
+    override fun onDiscovering() {
+        synchronized(roomLock) {
+            if (!lanActive || pinned != null) return
+            if (_uiState.value !is DuelRoomUiState.Discovering) {
+                publish(DuelRoomUiState.Discovering(discoveryBlocked = false))
+            }
+        }
+    }
+
+    override fun onDiscoveryBlocked() {
+        synchronized(roomLock) {
+            if (!lanActive || pinned != null) return
+            // The manual path stays available (AC-3): the panel keeps
+            // the `ip:port` field and explains that browsing found
+            // nothing resolvable.
+            if (_uiState.value is DuelRoomUiState.Discovering) {
+                publish(DuelRoomUiState.Discovering(discoveryBlocked = true))
+            }
+        }
+    }
+
+    override fun onPairingReady(selfFingerprint: String, peerFingerprint: String) {
+        synchronized(roomLock) {
+            if (!lanActive || pinned != null) return
+            publish(
+                DuelRoomUiState.VerifyingPairing(
+                    selfFingerprint = selfFingerprint,
+                    peerFingerprint = peerFingerprint,
+                ),
+            )
+        }
+    }
+
+    override fun onRoomChannel(channel: LanDuelChannel) {
+        synchronized(roomLock) {
+            if (!lanActive || pinned != null) {
+                // The room ended while the pairing ran (exit, reject,
+                // network loss): the channel is released, never opened.
+                channel.close()
+                return
+            }
+            val hostSpec = pendingHostSpec
+            if (hostSpec != null) {
+                // The host seat (A): the session is built with the
+                // paired channel; the room waits for the rival HELLO.
+                pendingHostSpec = null
+                session = DuelSession(spec = hostSpec, localPlayer = DuelPlayer.A, channel = channel)
+                activeSpec = hostSpec
+                this.channel = channel
+                codec = DuelFrameCodec()
+                joiner = null
+                isHost = true
+                publish(DuelRoomUiState.WaitingForPeer)
+            } else {
+                // The joiner seat (B): the T32 bootstrap (D5) — the raw
+                // HELLO(v1) is written through the paired channel and
+                // the OFFER is awaited.
+                session = null
+                activeSpec = null
+                this.channel = channel
+                codec = DuelFrameCodec()
+                val duelJoiner = DuelJoiner(campaign)
+                joiner = duelJoiner
+                pendingAccept = null
+                isHost = false
+                duelJoiner.open(channel)
+                publish(DuelRoomUiState.Joining)
+            }
+        }
+    }
+
+    override fun onConnectionFailed(reason: String) {
+        failConnection(reason)
+    }
+
+    override fun onConnectionLost(reason: String) {
+        failConnection(reason)
+    }
+
+    /**
+     * Ends a LAN room before the session existed with the recoverable
+     * [DuelRoomUiState.ConnectionFailed] (AC-2) and releases the
+     * transport: listener, NSD registration, sockets and watcher jobs
+     * (docs/tasks/T33.md point 3).
+     */
+    private fun failConnection(reason: String) {
+        val shouldFail = synchronized(roomLock) {
+            if (!lanActive || pinned != null) false
+            else {
+                lanActive = false
+                true
+            }
+        }
+        if (!shouldFail) return
+        lanTransport?.cancel()
+        synchronized(roomLock) {
+            publish(DuelRoomUiState.ConnectionFailed(reason))
+        }
     }
 
     /**
@@ -168,6 +431,12 @@ class DuelRoomViewModel(
      * @return the number of messages processed.
      */
     fun pump(): Int {
+        synchronized(roomLock) {
+            return pumpUnlocked()
+        }
+    }
+
+    private fun pumpUnlocked(): Int {
         if (pinned != null) return 0 // terminal room: nothing more to route
         val currentChannel = channel ?: return 0
         val currentCodec = codec ?: return 0
@@ -213,7 +482,9 @@ class DuelRoomViewModel(
     /**
      * Cancels the room (AC-3b): releases the channel and publishes the
      * cancellation state. Idempotent; the route change to Home is the
-     * caller's job.
+     * caller's job. With a LAN room open (T33), the transport is
+     * cancelled too: the announcement stops — AC-3: «After closing,
+     * the room stops being announced».
      */
     fun cancel() {
         exitRoom()
@@ -223,24 +494,43 @@ class DuelRoomViewModel(
      * Releases the room resources (AC-7): idempotent — a second exit
      * never double-frees. Called on the route exit and on
      * [onCleared]; a ViewModel without a room is a no-op, so the route
-     * change effect never fabricates a cancellation state.
+     * change effect never fabricates a cancellation state. A LAN room
+     * (T33) releases its transport on the way out: listener, NSD
+     * registration, sockets and watcher jobs (docs/tasks/T33.md
+     * point 3).
      */
     fun exitRoom() {
-        val hadRoom = session != null || channel != null || joiner != null
+        val hadRoom = synchronized(roomLock) {
+            session != null || channel != null || joiner != null || lanActive
+        }
         if (!hadRoom) return
-        releaseRoom()
-        pinned = DuelRoomUiState.Closed
-        publish(DuelRoomUiState.Closed)
+        synchronized(roomLock) {
+            lanActive = false
+            releaseRoom()
+        }
+        lanTransport?.cancel()
+        synchronized(roomLock) {
+            pinned = DuelRoomUiState.Closed
+            publish(DuelRoomUiState.Closed)
+        }
     }
 
     /**
      * Leaves a terminal room (rejection or incompatibility) and returns
-     * to the lobby for a fresh room (AC-5: «Create again»).
+     * to the lobby for a fresh room (AC-5: «Create again»). A LAN room
+     * (T33) releases its transport too: the room stops being announced
+     * (AC-3).
      */
     fun recreate() {
-        releaseRoom()
-        pinned = null
-        publish(DuelRoomUiState.Lobby)
+        synchronized(roomLock) {
+            lanActive = false
+            releaseRoom()
+            pinned = null
+        }
+        lanTransport?.cancel()
+        synchronized(roomLock) {
+            publish(DuelRoomUiState.Lobby)
+        }
     }
 
     override fun onCleared() {
@@ -458,6 +748,12 @@ class DuelRoomViewModel(
         // (an outdated catalog, a vanished peer).
         session?.close()
         channel?.close()
+        // T33 (issue #33): a terminal room stops being announced —
+        // AC-3: «After closing, the room stops being announced». The
+        // cancel releases the listener, the NSD registration, the
+        // sockets and the watcher; it is idempotent and never holds a
+        // lock across a blocking call.
+        lanTransport?.cancel()
     }
 
     /**
@@ -489,6 +785,7 @@ class DuelRoomViewModel(
         joiner = null
         pendingAccept = null
         activeSpec = null
+        pendingHostSpec = null
         isHost = false
         started = false
         countdownActive = false
@@ -504,13 +801,16 @@ class DuelRoomViewModel(
      * Factory of the room ViewModel (the [GameViewModel] and
      * [TutorialViewModel] precedent). The countdown defaults to the
      * scope-based ticker; the tests construct the ViewModel directly
-     * with a manual ticker. T33 (#33) will supply the real channel
-     * source.
+     * with a manual ticker. T33 (#33) supplies the LAN transport:
+     * production injects the NSD + TCP + TLS adapter and no channel
+     * source; the tests inject a [DuelChannelSource] with a simulated
+     * channel and no transport (the T32 behaviour).
      */
     class Factory(
         private val channelSource: DuelChannelSource?,
         private val campaign: Campaign,
         private val roundIdProvider: () -> String = { UUID.randomUUID().toString() },
+        private val lanTransport: LanTransport? = null,
     ) : ViewModelProvider.Factory {
 
         @Suppress("UNCHECKED_CAST")
@@ -522,6 +822,7 @@ class DuelRoomViewModel(
                 channelSource = channelSource,
                 campaign = campaign,
                 roundIdProvider = roundIdProvider,
+                lanTransport = lanTransport,
             ) as T
         }
     }

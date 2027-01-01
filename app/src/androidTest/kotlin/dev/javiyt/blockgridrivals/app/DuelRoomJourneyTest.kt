@@ -56,9 +56,9 @@ import org.junit.runner.RunWith
  * D6; no wall-clock dependency, the manual countdown ticker).
  *
  * Every assertion is semantics and test tags — never colors, never
- * invented connections: production injects `null` until T33 (#33)
- * supplies the LAN transport, so the Home entry stays disabled with
- * its explanation (AC-1, the issue out-of-scope clause).
+ * invented connections: the entry stays disabled only while no room
+ * ViewModel is injected (production injects the LAN-backed one since
+ * T33/#33, see [DuelLanJourneyTest]).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
