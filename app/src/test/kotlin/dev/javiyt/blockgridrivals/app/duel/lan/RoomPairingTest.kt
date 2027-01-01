@@ -226,6 +226,17 @@ class RoomPairingTest {
         val client = Socket()
         val serverThread = thread {
             val accepted = serverSocket.accept()
+            // Drain the peer's certificate before answering: closing a
+            // socket with unread data resets the connection, and a slow
+            // client (keygen on a loaded runner) would then fail with a
+            // transport error before ever seeing the size declaration.
+            // That is a harness artifact; the real peers write before
+            // reading and never close early.
+            val serverInput = java.io.DataInputStream(accepted.inputStream)
+            val peerDeclared = serverInput.readInt()
+            if (peerDeclared in 1..RoomPairing.MAX_CERTIFICATE_BYTES) {
+                serverInput.readFully(ByteArray(peerDeclared))
+            }
             // The server sends an excess-size declaration: the client
             // must reject it instead of allocating without bounds.
             val output = java.io.DataOutputStream(accepted.outputStream)
@@ -243,10 +254,11 @@ class RoomPairingTest {
         }
         serverThread.join(10_000)
         clientThread.join(10_000)
+        assertNotNull("the pairing thread must finish within the joins", clientResult.get())
         assertEquals(
             "An excess-size certificate blob must fail the pairing",
             RoomPairing.REASON_CERTIFICATE_MISMATCH,
-            clientResult.get()?.failureReason,
+            clientResult.get().failureReason,
         )
         runCatching { serverSocket.close() }
     }
