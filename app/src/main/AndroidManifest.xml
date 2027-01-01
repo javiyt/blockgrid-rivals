@@ -5,11 +5,39 @@
      for the room sockets (a socket permission, not an Internet
      dependency: docs/DUELS.md) and ACCESS_NETWORK_STATE for the
      local-network check. No runtime permission is ever requested and
-     no telemetry is collected (AGENTS.md). -->
+     no telemetry is collected (AGENTS.md).
+     T36 (docs/tasks/T36.md, issue #36): the duel over classic
+     Bluetooth adds the scoped permission set of docs/DUELS.md —
+     BLUETOOTH_CONNECT (runtime permission from API 31, requested
+     only when the user selects the Bluetooth duel mode) and the
+     legacy install-time permissions BLUETOOTH/BLUETOOTH_ADMIN
+     declared **up to API 30** (`maxSdkVersion="30"`), where the
+     paired-device path needs no runtime prompt. The hardware feature
+     is optional: devices without the radio degrade to the recoverable
+     `radio-off` error, never a crash (issue #36 AC-2). No scanning,
+     no BLE and no silent pairing are declared (out-of-scope clause);
+     no persistent identifier is stored (issue #36 point 3). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- T36 (issue #36 point 1): runtime permission from API 31. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- T36 (issue #36 point 1): legacy install-time permissions up
+         to API 30 (docs/DUELS.md: «declare scoped legacy permissions
+         up to API 30»). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+
+    <!-- T36 (issue #36 point 1): classic Bluetooth is optional —
+         devices without the radio keep every other mode. -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
 
     <application
         android:allowBackup="false"

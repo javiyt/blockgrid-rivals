@@ -9,6 +9,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomScreen
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
 import dev.javiyt.blockgridrivals.engine.GameMode
@@ -177,6 +178,14 @@ fun AppRoot(
      * failure, no invented connection in production).
      */
     duelRoomViewModel: DuelRoomViewModel? = null,
+    /**
+     * The `BLUETOOTH_CONNECT` runtime-permission gate of T36 (issue
+     * #36 point 1): production injects the Activity launcher (API ≥ 31
+     * only, prompted when the user selects the Bluetooth duel mode);
+     * optional with a default so the instrumented tests keep
+     * compiling.
+     */
+    bluetoothPermissionRequest: BluetoothPermissionRequest? = null,
     modifier: Modifier = Modifier,
 ) {
     var route by rememberSaveable(stateSaver = AppRouteSaver) {
@@ -365,6 +374,7 @@ fun AppRoot(
                     duel.cancel()
                     route = AppRoute.Home
                 },
+                bluetoothPermissionRequest = bluetoothPermissionRequest,
                 modifier = modifier,
             )
         }

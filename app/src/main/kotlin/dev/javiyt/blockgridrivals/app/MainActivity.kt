@@ -1,13 +1,23 @@
 package dev.javiyt.blockgridrivals.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothPermissions
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothRadio
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothRfcomm
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothTransport
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidPairedDeviceSource
+import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLanTransport
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLocalNetworkProbe
@@ -41,6 +51,34 @@ class MainActivity : ComponentActivity() {
     // a device without audio hardware turns the calls into no-ops —
     // the game never depends on the hardware (AC-2).
     private val gameSound: GameSound = ToneGameSound()
+
+    // T36 (docs/tasks/T36.md, issue #36 point 1): the BLUETOOTH_CONNECT
+    // runtime prompt (API ≥ 31 only). The launcher is registered once;
+    // the request runs **only when the user selects the Bluetooth duel
+    // mode** (the lobby join entry), never before — the T33 precedent.
+    // On API ≤ 30 the install-time legacy permissions cover the path
+    // and the request resolves immediately as granted.
+    private var pendingBluetoothPermission: ((Boolean) -> Unit)? = null
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        pendingBluetoothPermission?.invoke(granted)
+        pendingBluetoothPermission = null
+    }
+
+    /** The permission gate handed to the duel room screen (T36). */
+    private val bluetoothPermissionRequest = BluetoothPermissionRequest { onResult ->
+        val needsPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsPrompt) {
+            pendingBluetoothPermission = onResult
+            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            onResult(true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +135,17 @@ class MainActivity : ComponentActivity() {
                 networkProbe = AndroidLocalNetworkProbe(applicationContext),
                 networkWatcher = AndroidNetworkWatcher(applicationContext),
             )
+            // T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth
+            // transport — paired devices + secure RFCOMM over the system
+            // link with the fixed service UUID. The seams take the
+            // application context like the LAN transport: the transport
+            // outlives the Activity across rotations.
+            val bluetoothTransport = AndroidBluetoothTransport(
+                radio = AndroidBluetoothRadio(applicationContext),
+                permissions = AndroidBluetoothPermissions(applicationContext),
+                devices = AndroidPairedDeviceSource(applicationContext),
+                rfcomm = AndroidBluetoothRfcomm(applicationContext),
+            )
             ViewModelProvider(
                 this,
                 DuelRoomViewModel.Factory(
@@ -109,6 +158,9 @@ class MainActivity : ComponentActivity() {
                     // the app injects it and the session's heartbeat,
                     // silence and recovery window compare against it.
                     recoveryClock = DuelClock { System.nanoTime() / 1_000_000L },
+                    // T36 (docs/tasks/T36.md, issue #36): the Bluetooth
+                    // transport of the duel room.
+                    bluetoothTransport = bluetoothTransport,
                 ),
             )[DuelRoomViewModel::class.java]
         }
@@ -129,6 +181,10 @@ class MainActivity : ComponentActivity() {
                         // when the catalog loaded (a catalog failure
                         // leaves the entry disabled, the T32 honesty).
                         duelRoomViewModel = duelRoomViewModel,
+                        // T36 (docs/tasks/T36.md, issue #36): the
+                        // BLUETOOTH_CONNECT gate of the Bluetooth duel
+                        // mode (API ≥ 31 only, prompted on demand).
+                        bluetoothPermissionRequest = bluetoothPermissionRequest,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }

@@ -243,7 +243,60 @@ sealed interface DuelRoomUiState {
      * (docs/tasks/T33.md AC-2: «denying local access, rejecting the
      * pairing or choosing an unavailable host leads to a recoverable
      * error, never a dead end»). The panel offers the retry and the
-     * way Home; [reason] is the machine-readable cause.
+     * way Home; [reason] is the machine-readable cause. The Bluetooth
+     * transport of T36 publishes the same state with the reasons of
+     * `BluetoothTransportReasons` (issue #36 AC-2).
      */
     data class ConnectionFailed(val reason: String) : DuelRoomUiState
+
+    // ----------------------------------------------------------------
+    // T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth
+    // connection states. Two phones **previously paired** in Android
+    // settings play over secure RFCOMM with the fixed service UUID —
+    // no scanning, no BLE, no silent pairing (out-of-scope clause).
+    // Every failure reuses [ConnectionFailed] (AC-2: recoverable,
+    // never a dead end).
+    // ----------------------------------------------------------------
+
+    /**
+     * The paired-device picker (docs/tasks/T36.md point 1): only
+     * devices already paired in the system appear; [empty] is true
+     * when the list is empty and the panel explains how to pair from
+     * Settings. [devices] are the paired names — in memory only, never
+     * recorded (issue #36 point 3).
+     */
+    data class SelectingBluetoothDevice(
+        val devices: List<String>,
+        val empty: Boolean,
+    ) : DuelRoomUiState
+
+    /**
+     * The host room is open over Bluetooth: the phone listens on the
+     * fixed RFCOMM service and waits for one paired rival
+     * (docs/tasks/T36.md point 2). [deviceName] is this phone's own
+     * name, shown for the in-person pair comparison.
+     */
+    data class BluetoothHosting(val deviceName: String) : DuelRoomUiState
+
+    /**
+     * The joiner is connecting to the paired device [deviceName]
+     * (docs/tasks/T36.md point 2: only already-linked devices, the
+     * system secure link protects the connection).
+     */
+    data class BluetoothJoining(val deviceName: String) : DuelRoomUiState
+
+    /**
+     * The names of both phones are published for the **in-person**
+     * pair comparison (docs/tasks/T36.md point 2: «verify the pair
+     * chosen by both»). The app adds no certificates of its own — the
+     * secure link is the system pairing (docs/DUELS.md); a rejection
+     * or a timeout is a recoverable error (AC-2).
+     *
+     * @param selfName this phone's name.
+     * @param peerName the rival phone's name.
+     */
+    data class BluetoothPairing(
+        val selfName: String,
+        val peerName: String,
+    ) : DuelRoomUiState
 }
