@@ -464,9 +464,15 @@ class BluetoothTransportTest {
      * pair to the listening `accept`, so a host transport and a join
      * transport sharing one fake pair end-to-end — the byte semantics
      * of the real sockets (docs/DUELS.md: bounded, off-main I/O).
+     *
+     * Each listening server owns its own inbox and `open` offers to
+     * the live server's inbox: a cancelled server can never observe
+     * (let alone consume) a socket offered to a restarted one, which
+     * is what a shared inbox got wrong across cancel/restart cycles.
      */
     private class FakeRfcomm : BluetoothRfcomm {
-        private val inbox = LinkedBlockingQueue<RfcommSocket>()
+        @Volatile
+        private var liveInbox: LinkedBlockingQueue<RfcommSocket> = LinkedBlockingQueue()
 
         /** Millisecond-stamped timeline of the fake, for failure messages. */
         val events = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -485,14 +491,14 @@ class BluetoothTransportTest {
 
         override fun listen(): RfcommServer {
             serverLive = true
+            val inbox = LinkedBlockingQueue<RfcommSocket>()
+            liveInbox = inbox
             note("listen(live=true)")
             return object : RfcommServer {
-                // Per-instance liveness: a closed server stops polling
-                // even if a newer server has already set serverLive
-                // back to true. Without this flag, a cancelled server
-                // still inside inbox.poll could steal the next
-                // connection from the restarted server and close it
-                // (CI-only flake: the window is the 5ms poll).
+                // Per-instance liveness: close() ends this server's
+                // poll loop even though a newer server has already set
+                // serverLive back to true (the shared flag alone would
+                // keep the cancelled thread polling forever).
                 @Volatile
                 var closed = false
                     private set
@@ -529,8 +535,8 @@ class BluetoothTransportTest {
             val fromServer = BytePipe() // host writes, joiner reads
             val client = FakeSocket(toServer.writer(), fromServer.reader())
             val serverSide = FakeSocket(fromServer.writer(), toServer.reader())
-            inbox.put(serverSide)
-            note("open-put(queueSize=${inbox.size})")
+            liveInbox.put(serverSide)
+            note("open-put(queueSize=${liveInbox.size})")
             return client
         }
     }
