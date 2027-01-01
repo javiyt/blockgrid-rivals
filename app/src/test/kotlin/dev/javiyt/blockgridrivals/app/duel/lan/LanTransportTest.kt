@@ -294,8 +294,28 @@ class LanTransportTest {
         val joinListener = RecordingLanTransportListener()
         joinTransport.setListener(joinListener)
         joinTransport.joinManual(ManualAddress("127.0.0.1", port))
-        assertTrue(joinListener.awaitPairingReady())
-        assertTrue(hostListener.awaitPairingReady())
+        // Actionable failure (issue #103): the await runs first and the
+        // message is built afterwards — Kotlin evaluates assertTrue
+        // arguments left to right, so a message expression would read
+        // the reasons before the wait that is about to fail. When the
+        // key-generation race of issue #103 bites, both seats report a
+        // failure (host «pairing-timeout»; joiner «pairing-rejected»
+        // or «pairing-failed» depending on how the host's close lands)
+        // instead of a bare AssertionError.
+        val joinPairingReady = joinListener.awaitPairingReady()
+        assertTrue(
+            "the joiner never published the pairing ready " +
+                "(joiner failure=${joinListener.connectionFailedReason.get()}, " +
+                "host failure=${hostListener.connectionFailedReason.get()})",
+            joinPairingReady,
+        )
+        val hostPairingReady = hostListener.awaitPairingReady()
+        assertTrue(
+            "the host never published the pairing ready " +
+                "(host failure=${hostListener.connectionFailedReason.get()}, " +
+                "joiner failure=${joinListener.connectionFailedReason.get()})",
+            hostPairingReady,
+        )
 
         joinTransport.rejectPairing() // the joiner seat rejects in person
 
@@ -312,6 +332,69 @@ class LanTransportTest {
             "The host failure must be a recoverable pairing reason, got $reason",
             reason == RoomPairing.REASON_PAIRING_REJECTED || reason == RoomPairing.REASON_PAIRING_TIMEOUT,
         )
+        hostTransport.cancel()
+        joinTransport.cancel()
+    }
+
+    @Test
+    fun slowJoinerCertificateGenerationStaysOutsideTheHostPairingWindow() {
+        // Regression for issue #103 (the CI flake of
+        // rejectingThePairingWindsTheRoomDownRecoverably): the joiner
+        // used to generate its RSA-2048 room certificate AFTER the TCP
+        // connect — inside the host's bounded pairing window, because
+        // RoomPairing sets soTimeout = pairingTimeoutMillis before the
+        // certificate exchange. A load-dependent key generation slower
+        // than the window made the host fail with «pairing-timeout»
+        // while both phones were healthy, and the joiner died at the
+        // phase byte (peer closed) before publishing the pairing ready.
+        // The fix generates the certificate before the connect, so the
+        // window only holds event-driven steps. The slow factory below
+        // (a delay far longer than the window) makes the old race
+        // deterministic: with the old ordering the host times out
+        // mid-generation and this test fails; with the fix the
+        // generation precedes the connect and the pairing completes
+        // inside the same 700 ms bound the flake used to blow.
+        val joinerCertificate = RoomCertificate.generate()
+        val nsdHost = FakeNsdService()
+        val hostTransport = AndroidLanTransport(
+            nsdHost, AlwaysLocalNetwork, FakeNetworkWatcher(), pairingTimeoutMillis = 700,
+        )
+        val hostListener = RecordingLanTransportListener()
+        hostTransport.setListener(hostListener)
+        hostTransport.host()
+        assertTrue(hostListener.awaitHosting())
+        val port = nsdHost.firstPort()
+
+        val joinTransport = AndroidLanTransport(
+            FakeNsdService(), AlwaysLocalNetwork, FakeNetworkWatcher(),
+            pairingTimeoutMillis = 700,
+            certificateFactory = {
+                // Stands in for a load-dependent RSA-2048 key
+                // generation: far slower than the 700 ms window.
+                Thread.sleep(1_500)
+                joinerCertificate
+            },
+        )
+        val joinListener = RecordingLanTransportListener()
+        joinTransport.setListener(joinListener)
+        joinTransport.joinManual(ManualAddress("127.0.0.1", port))
+
+        val joinPairingReady = joinListener.awaitPairingReady()
+        assertTrue(
+            "the joiner must reach the pairing ready despite the slow key generation " +
+                "(joiner failure=${joinListener.connectionFailedReason.get()})",
+            joinPairingReady,
+        )
+        val hostPairingReady = hostListener.awaitPairingReady()
+        assertTrue(
+            "the host must reach the pairing ready despite the slow key generation " +
+                "(host failure=${hostListener.connectionFailedReason.get()})",
+            hostPairingReady,
+        )
+        joinTransport.confirmPairing()
+        hostTransport.confirmPairing()
+        assertTrue("the joiner must receive the TLS channel", joinListener.awaitChannel())
+        assertTrue("the host must receive the TLS channel", hostListener.awaitChannel())
         hostTransport.cancel()
         joinTransport.cancel()
     }

@@ -231,14 +231,21 @@ class BluetoothTransportTest {
         // Actionable failure: when a seat times out waiting for the
         // pairing, the message reports where the fake and both listeners
         // are (server liveness, failures, transport threads), so a CI
-        // red is diagnosable instead of a bare AssertionError.
+        // red is diagnosable instead of a bare AssertionError. The await
+        // runs first and the snapshot is built afterwards: Kotlin
+        // evaluates assertTrue arguments left to right, so describing the
+        // state inside the message expression would capture it BEFORE
+        // the wait that is about to fail — i.e. before the race shows
+        // (issue #103).
+        val hostPairingReady = second.awaitPairing()
         assertTrue(
             "the host never published the pairing ready: ${describePairingState(rfcomm, second, joinListener)}",
-            second.awaitPairing(),
+            hostPairingReady,
         )
+        val joinerPairingReady = joinListener.awaitPairing()
         assertTrue(
             "the joiner never published the pairing ready: ${describePairingState(rfcomm, second, joinListener)}",
-            joinListener.awaitPairing(),
+            joinerPairingReady,
         )
         transport.confirmPairing()
         join.confirmPairing()
