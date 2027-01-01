@@ -186,6 +186,20 @@ The LAN duel (issue #33) needs **two physical phones** on the same router: NSD d
 
 **Pending physical cases (AC-1)**: two devices on the same router without internet reaching Ready and transmitting the L01 proposal. This journey is the place to record them; until a two-phone run is executed, the AC-1 claim stays *pending manual verification* — the emulator suite cannot prove it.
 
+## Journey: inert empty tray slots (manual, T49)
+
+**Why manual**: the instrumented `EmptyTraySlotTest` pins the behaviour with an injected tray and the seed-0 session, but the TalkBack announcement and the batch continuity on a real device need a human pass (the sheet allows the screen-reader pass to be recorded **or pending**).
+
+**Prerequisites**: emulator or device (`scripts/instrumented.sh` recipe above); the debug APK installed (`./gradlew :app:installDebug`).
+
+1. Open **Free** and place the three pieces of the first batch: tap tray slot A then an empty cell, then slot B, then slot C. After the first placement, slot A shows the gap («Slot A: empty»).
+2. **Tap the gap**: nothing happens — no highlight, no selection, no cursor, and never the «That slot has no piece.» message (the engine `INVALID_SLOT` rejection is unreachable from the UI).
+3. **Place the remaining pieces normally**: the board accepts them; when the three pieces are spent the next batch is dealt automatically (docs/RULES.md «Free mode») and the gaps become interactive again with today's semantics.
+4. **TalkBack pass** (record or pending): with TalkBack on, focus the empty slot — it is announced as «Slot A: empty» and is **not** an action (no «double-tap to activate»); after the batch refills, the slot is announced with its piece and selecting it reads «Selected, slot A: …».
+5. **Finite batches**: play an Adventure level or the daily challenge — the batches continue and the slots keep the same semantics (no replenishment rule changes).
+
+**What this journey proves**: the gap is inert end to end on real hardware and the screen-reader contract holds; **what it cannot catch**: the announcement wording on a device with a different TalkBack version (record the output in the issue).
+
 ## Where each journey is verified
 
 | Journey | Verification |
@@ -198,3 +212,4 @@ The LAN duel (issue #33) needs **two physical phones** on the same router: NSD d
 | Process death in the background | **this manual journey** |
 | Two phones over the router's WiFi (T33, AC-1) | **the T33 manual journey above** (pending two physical phones); UI states in `DuelLanJourneyTest`, sockets/pairing/TLS in the JVM `duel.lan` suite |
 | Update over previous beta (data preservation) | **this manual journey** (T28) |
+| Inert empty tray slots (T49, screen-reader pass) | **the T49 manual journey above** (TalkBack pass recorded or pending); behaviour and semantics in `EmptyTraySlotTest` (automated) |
