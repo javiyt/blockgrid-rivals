@@ -228,8 +228,18 @@ class BluetoothTransportTest {
         val joinListener = RecordingBluetoothListener()
         join.setListener(joinListener)
         join.join("Pixel")
-        assertTrue(second.awaitPairing())
-        assertTrue(joinListener.awaitPairing())
+        // Actionable failure: when a seat times out waiting for the
+        // pairing, the message reports where the fake and both listeners
+        // are (server liveness, failures, transport threads), so a CI
+        // red is diagnosable instead of a bare AssertionError.
+        assertTrue(
+            "the host never published the pairing ready: ${describePairingState(rfcomm, second, joinListener)}",
+            second.awaitPairing(),
+        )
+        assertTrue(
+            "the joiner never published the pairing ready: ${describePairingState(rfcomm, second, joinListener)}",
+            joinListener.awaitPairing(),
+        )
         transport.confirmPairing()
         join.confirmPairing()
         assertTrue(second.awaitChannel())
@@ -581,6 +591,26 @@ class BluetoothTransportTest {
             runCatching { input.close() }
             runCatching { output.close() }
         }
+    }
+
+    /** Snapshot of the pairing state for the failure messages above. */
+    private fun describePairingState(
+        rfcomm: FakeRfcomm,
+        host: RecordingBluetoothListener,
+        joiner: RecordingBluetoothListener,
+    ): String {
+        val threads = Thread.getAllStackTraces().entries
+            .filter { it.key.name.startsWith("duel-bt") }
+            .joinToString(" | ") { entry ->
+                val frames = entry.value.take(3).joinToString(" <- ") { frame ->
+                    "${frame.methodName}:${frame.lineNumber}"
+                }
+                "${entry.key.name}=${entry.key.state}[$frames]"
+            }
+        return "rfcommServerLive=${rfcomm.serverLive}; " +
+            "host(failure=${host.failureReason}, self=${host.selfName}, peer=${host.peerName}); " +
+            "joiner(failure=${joiner.failureReason}, self=${joiner.selfName}, peer=${joiner.peerName}); " +
+            "threads=[${threads.ifEmpty { "none" }}]"
     }
 
     /** The recording listener: every event is captured with its thread. */
