@@ -10,7 +10,7 @@ Implement a single task per session. Start with T01 and use the order of docs/PL
 
 ## When implementing
 
-- Code and API names in English. Conversation, documentation, application texts and reports in Spanish. Use UTF-8.
+- Code, API names, conversation, documentation, application texts and reports in English. Use UTF-8.
 - Write first a behavior or regression test when applicable. Use reproducible data. Do not change the rules to make a test pass.
 - Respect the boundaries between the engine and Android. For T29–T40 read docs/DUELS.md. Only Duel may use local connectivity. Avoid external services, advertising SDKs, telemetry and scope changes. Use only original resources or those with documented permission.
 - Do not hide errors with disabled tests. If the SDK is missing, continue with what you can verify and point out the exact blocker. Do not claim that a check passed without running it.
