@@ -1,7 +1,11 @@
 // Android application (docs/ARCHITECTURE.md): one Activity, Compose and Material 3.
+// AGP 9.x provides built-in Kotlin support: no kotlin-android plugin is applied
+// here (see developer.android.com/build/migrate-to-built-in-kotlin). The KGP
+// version is aligned to 2.5.0 through the kotlin-compose plugin below.
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    // Compose Compiler ships with Kotlin since 2.0 (no kotlinCompilerExtensionVersion).
+    alias(libs.plugins.kotlin.compose)
 }
 
 // T28 (docs/tasks/T28.md point 1): optional signing configuration for the beta variant.
@@ -16,7 +20,11 @@ val hasKeystoreProperties = keystorePropertiesFile.exists()
 // a whitelist of a single file — never a srcDir of the whole content/
 // folder — so solutions.json and validate_levels.py never enter the APK
 // (AC-3). The generated directory feeds the main assets source set.
-val campaignAssetsDir = layout.buildDirectory.dir("generated/campaignAssets")
+// NOTE: AGP 9's source-set API rejects Provider instances; unwrap the
+// build directory to a plain File at configuration time (the build
+// directory is a fixed value source, not a task output). The task
+// dependency on syncCampaignAsset is wired manually below.
+val campaignAssetsDir: File = layout.buildDirectory.dir("generated/campaignAssets").get().asFile
 
 val syncCampaignAsset = tasks.register<Copy>("syncCampaignAsset") {
     from(rootProject.file("content/campaign.json"))
@@ -25,7 +33,10 @@ val syncCampaignAsset = tasks.register<Copy>("syncCampaignAsset") {
 
 android {
     namespace = "dev.javiyt.blockgridrivals"
+    // Compose BOM 2026.12.00 (Compose UI 1.13.1) requires compileSdk >= 37.1;
+    // AGP 9's compileSdkMinor selects the minor platform (android-37.1).
     compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdkMinor = libs.versions.compileSdkMinor.get().toInt()
 
     defaultConfig {
         applicationId = "dev.javiyt.blockgridrivals"
@@ -91,23 +102,26 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
     }
 
     sourceSets {
         getByName("main") {
             // Generated copy of content/campaign.json (see syncCampaignAsset above).
-            assets.srcDir(campaignAssetsDir)
+            // AGP 9 new DSL: use the `directories` mutable set (`srcDir` is deprecated).
+            assets.directories += campaignAssetsDir.absolutePath
         }
+    }
+}
+
+// Kotlin 2.x + AGP 9 built-in Kotlin: jvmTarget moved out of the deprecated
+// android.kotlinOptions DSL (removed in KGP 2.5); compilerOptions is the
+// supported replacement. With built-in Kotlin it defaults to
+// compileOptions.targetCompatibility (17); set explicitly for clarity.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
