@@ -35,8 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         # T25 AC-2: the minimum API (minSdk 26) and a recent one
-        # (34 = targetSdk/compileSdk). Combinations not verified here
-        # (e.g. API 35+) are declared pending in docs/MANUAL-TESTS.md.
+        # (34 = targetSdk; compileSdk is 37.1). Combinations not
+        # verified here (e.g. API 35+) are declared pending in
+        # docs/MANUAL-TESTS.md.
         api-level: [26, 34]
     steps:
       - uses: actions/checkout@v7
