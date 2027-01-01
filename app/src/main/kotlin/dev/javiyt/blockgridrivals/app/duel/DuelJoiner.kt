@@ -3,10 +3,12 @@ package dev.javiyt.blockgridrivals.app.duel
 import dev.javiyt.blockgridrivals.duel.ChallengeSpec
 import dev.javiyt.blockgridrivals.duel.DUEL_PROTOCOL_VERSION
 import dev.javiyt.blockgridrivals.duel.DuelChannel
+import dev.javiyt.blockgridrivals.duel.DuelClock
 import dev.javiyt.blockgridrivals.duel.DuelFrameCodec
 import dev.javiyt.blockgridrivals.duel.DuelMessage
 import dev.javiyt.blockgridrivals.duel.DuelMessageCodec
 import dev.javiyt.blockgridrivals.duel.DuelPlayer
+import dev.javiyt.blockgridrivals.duel.DuelRecoveryLimits
 import dev.javiyt.blockgridrivals.duel.DuelSession
 import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 
@@ -63,8 +65,16 @@ class DuelJoiner(private val campaign: Campaign) {
      *   local level matches the offered fingerprint — the caller then
      *   publishes the incompatibility explained with the update
      *   instruction (AC-4).
+     * @param clock the T35 recovery clock (issue #35, decision D7);
+     *   `null` keeps the pre-T35 behaviour.
+     * @param limits the recovery limits consulted by [clock].
      */
-    fun sessionFor(channel: DuelChannel, offer: DuelMessage.Offer): DuelSession? {
+    fun sessionFor(
+        channel: DuelChannel,
+        offer: DuelMessage.Offer,
+        clock: DuelClock? = null,
+        limits: DuelRecoveryLimits = DuelRecoveryLimits(),
+    ): DuelSession? {
         val level = campaign.levels.firstOrNull { candidate ->
             ChallengeSpec.of(campaign, candidate, offer.roundId).fingerprint == offer.fingerprint
         } ?: return null
@@ -72,6 +82,8 @@ class DuelJoiner(private val campaign: Campaign) {
             spec = ChallengeSpec.of(campaign, level, offer.roundId),
             localPlayer = DuelPlayer.B,
             channel = channel,
+            clock = clock,
+            limits = limits,
         )
     }
 }

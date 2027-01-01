@@ -14,6 +14,7 @@ import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLocalNetworkProbe
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidNetworkWatcher
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidNsdService
 import dev.javiyt.blockgridrivals.app.save.DataStoreGameSaveStore
+import dev.javiyt.blockgridrivals.duel.DuelClock
 import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 
@@ -102,6 +103,12 @@ class MainActivity : ComponentActivity() {
                     channelSource = null,
                     campaign = campaign,
                     lanTransport = lanTransport,
+                    // T35 (docs/tasks/T35.md, issue #35): the recovery
+                    // clock — a monotonic millisecond source. The :duel
+                    // module never reads a real clock (docs/DUELS.md):
+                    // the app injects it and the session's heartbeat,
+                    // silence and recovery window compare against it.
+                    recoveryClock = DuelClock { System.nanoTime() / 1_000_000L },
                 ),
             )[DuelRoomViewModel::class.java]
         }

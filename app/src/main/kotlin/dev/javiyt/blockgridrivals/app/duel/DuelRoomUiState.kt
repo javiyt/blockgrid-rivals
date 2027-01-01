@@ -113,6 +113,16 @@ sealed interface DuelRoomUiState {
     ) : DuelRoomUiState
 
     /**
+     * The link went silent (T35, issue #35): the room is paused,
+     * the inputs suspended and the recovery window counting down
+     * (docs/DUELS.md «A prolonged cut ... 30 s recovery window»). The
+     * duel resumes when the connection recovers; if it does not, the
+     * round ends on the interrupted result — never an adjudication by
+     * silence.
+     */
+    data object Recovering : DuelRoomUiState
+
+    /**
      * The result of the round (T34 AC-4/AC-5): the winner, the points
      * and the goals of both boards, the explanation of the outcome and
      * whether it is **confirmed** (both phones compared the same
