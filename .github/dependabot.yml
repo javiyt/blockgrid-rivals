@@ -1,0 +1,51 @@
+# Dependabot configuration for BlockGridRivals.
+#
+# Keeps the Kotlin/Android toolchain and the GitHub Actions workflows up to
+# date. Dependabot does not run Gradle: it edits the manifest files directly
+# (build scripts, the version catalog and the Gradle wrapper), so every update
+# pull request is validated by the existing "Android CI" workflow.
+#
+# Reference:
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+
+version: 2
+updates:
+  # Kotlin/Android dependencies: gradle/libs.versions.toml (single source of
+  # truth for AGP, Kotlin, Compose BOM, AndroidX...), the module build
+  # scripts and the Gradle wrapper (gradle/wrapper/gradle-wrapper.properties).
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 10
+    # Minor and patch updates are combined into one PR to reduce noise;
+    # major updates (e.g. AGP or Kotlin) arrive as individual PRs so they
+    # can be reviewed and migrated on their own.
+    groups:
+      gradle-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions used by .github/workflows (actions/checkout,
+  # actions/setup-java, actions/cache, actions/upload-artifact).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
