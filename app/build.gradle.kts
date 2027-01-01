@@ -160,3 +160,141 @@ tasks.configureEach {
         dependsOn(syncCampaignAsset)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Convenience task: compile the debug APK, boot an emulator if none is
+// running, install the APK and launch the app. Intended for local manual
+// testing only; it never runs in CI (scripts/check.sh does not invoke it).
+//
+// Usage:
+//   ./gradlew :app:runOnEmulator              # boots the first usable AVD
+//   ./gradlew :app:runOnEmulator -Pavd=Pixel_9
+//
+// "Usable" means the AVD definition exists AND its system image is
+// installed in the SDK; broken AVDs (common after SDK cleanup) are
+// skipped when choosing automatically.
+//
+// If an emulator (or a physical device) is already connected, the task
+// installs onto it without booting anything new.
+// ---------------------------------------------------------------------------
+val runOnEmulator = tasks.register("runOnEmulator") {
+    description = "Compiles the debug APK, boots an emulator if needed, installs and launches the app."
+    group = "blockgrid"
+    dependsOn("assembleDebug")
+
+    doLast {
+        // SDK location: ANDROID_HOME/ANDROID_SDK_ROOT first, then local.properties.
+        fun localSdkDir(): String? =
+            rootProject.file("local.properties").takeIf { it.exists() }?.readLines()
+                ?.firstOrNull { it.startsWith("sdk.dir=") }
+                ?.substringAfter("=")?.replace("\\:", ":")?.takeIf { it.isNotBlank() }
+        val sdk = File(
+            System.getenv("ANDROID_HOME")
+                ?: System.getenv("ANDROID_SDK_ROOT")
+                ?: localSdkDir()
+                ?: error("No SDK found: set ANDROID_HOME or sdk.dir in local.properties")
+        )
+        val adb = File(sdk, "platform-tools/adb")
+        val emulator = File(sdk, "emulator/emulator")
+        require(adb.canExecute()) { "adb not found at $adb" }
+        require(emulator.canExecute()) { "emulator not found at $emulator" }
+
+        fun run(vararg args: String, check: Boolean = true): String {
+            val proc = ProcessBuilder(*args).redirectErrorStream(true).start()
+            val output = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (check && code != 0) error("Command failed (${code}): ${args.joinToString(" ")}\n$output")
+            return output
+        }
+
+        fun emulatorSerials(): List<String> =
+            run(adb.absolutePath, "devices").lines()
+                .drop(1)
+                .map { it.trim() }
+                .filter { it.startsWith("emulator-") && it.substringAfter('\t').trim() == "device" }
+                .map { it.substringBefore('\t').trim() }
+
+        // Pick the AVD: -Pavd wins; otherwise the first (sorted) AVD whose
+        // system image exists in the SDK.
+        fun avdSystemImage(avdHome: File, avd: String): File? {
+            val config = File(avdHome, "$avd.avd/config.ini")
+            if (!config.exists()) return null
+            val sysDir = config.readLines()
+                .firstOrNull { it.trimStart().startsWith("image.sysdir.") }
+                ?.substringAfter("=")?.trim() ?: return null
+            return File(sdk, sysDir).takeIf { it.exists() }
+        }
+
+        val avdHome = File(
+            System.getenv("ANDROID_AVD_HOME")
+                ?: File(System.getProperty("user.home"), ".android/avd").absolutePath
+        )
+        val avdName = (project.findProperty("avd") as String?) ?: run {
+            val usable = avdHome.listFiles()
+                ?.filter { it.isDirectory && it.name.endsWith(".avd") }
+                ?.map { it.name.removeSuffix(".avd") }
+                ?.sorted()
+                ?.filter { avdSystemImage(avdHome, it) != null }
+                ?: emptyList()
+            usable.firstOrNull()
+                ?: error("No usable AVD in $avdHome (all system images missing?); create one with Android Studio or pass -Pavd=<name>")
+        }
+        if ((project.findProperty("avd") as String?) != null) {
+            require(avdSystemImage(avdHome, avdName) != null) {
+                "AVD '$avdName' has no system image installed in $sdk"
+            }
+        }
+        logger.lifecycle("Using AVD '$avdName'.")
+
+        // 1. Boot an emulator only if none is already running.
+        var serial = emulatorSerials().firstOrNull()
+        if (serial == null) {
+            logger.lifecycle("No emulator running; booting AVD '$avdName'...")
+            val logFile = layout.buildDirectory.file("emulator-$avdName.log").get().asFile
+            val emulatorProcess = ProcessBuilder(
+                emulator.absolutePath, "-avd", avdName,
+                "-no-snapshot-save", "-no-boot-anim"
+            ).redirectOutput(logFile).redirectErrorStream(true).start()
+
+            // Poll for boot completion (max 5 minutes); fail fast if the
+            // emulator process dies (broken AVD, missing image, ...).
+            val deadline = System.currentTimeMillis() + 300_000
+            var booted = false
+            while (System.currentTimeMillis() < deadline) {
+                if (!emulatorProcess.isAlive) {
+                    error("Emulator exited before booting; see $logFile")
+                }
+                val boot = run(adb.absolutePath, "shell", "getprop", "sys.boot_completed", check = false).trim()
+                if (boot == "1") {
+                    booted = true
+                    break
+                }
+                Thread.sleep(2_000)
+            }
+            if (!booted) {
+                error("Emulator did not finish booting within 5 minutes; see $logFile")
+            }
+            serial = emulatorSerials().firstOrNull() ?: error("Emulator disappeared after boot; see $logFile")
+            logger.lifecycle("Emulator ready: $serial")
+        } else {
+            logger.lifecycle("Using already-running emulator: $serial")
+        }
+
+        // 2. Install the debug APK just built.
+        val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        require(apk.exists()) { "APK not found at $apk; run :app:assembleDebug first" }
+        logger.lifecycle("Installing ${apk.name} on $serial...")
+        run(adb.absolutePath, "-s", serial, "install", "-r", apk.absolutePath)
+
+        // 3. Launch the app.
+        val appId = android.defaultConfig.applicationId
+            ?: error("applicationId is not configured for :app")
+        logger.lifecycle("Launching $appId...")
+        run(
+            adb.absolutePath, "-s", serial, "shell",
+            "monkey", "-p", appId, "-c", "android.intent.category.LAUNCHER", "1"
+        )
+        logger.lifecycle("Done. The app is running on $serial (AVD '$avdName').")
+    }
+}
+
