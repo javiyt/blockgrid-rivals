@@ -99,4 +99,69 @@ sealed interface DuelRoomUiState {
 
     /** The room was closed: cancel, exit or the peer went away (AC-7). */
     data object Closed : DuelRoomUiState
+
+    // ----------------------------------------------------------------
+    // T33 (docs/tasks/T33.md, issue #33): the LAN connection states.
+    // The room is opened over the local network (NSD discovery or a
+    // manual `ip:port`), protected by the verified pairing of
+    // docs/DUELS.md. Every failure is a **recoverable** error (AC-2):
+    // [ConnectionFailed] always offers the way out, never a dead end.
+    // ----------------------------------------------------------------
+
+    /**
+     * The host is preparing the room: the ephemeral port is being
+     * bound and the NSD announcement started (docs/tasks/T33.md
+     * point 1). [DuelRoomScreen] renders it until
+     * [Hosting] or [ConnectionFailed] arrives.
+     */
+    data object PreparingRoom : DuelRoomUiState
+
+    /**
+     * The host room is open (docs/tasks/T33.md point 1): it listens
+     * on [manualAddress] (`ip:port`) and presents the room
+     * certificate [fingerprint] for the in-person pairing comparison
+     * (docs/DUELS.md). [discoveryBlocked] is true when NSD could not
+     * announce: the manual path still works — AC-3: «With discovery
+     * blocked but local connectivity available the manual path
+     * works».
+     */
+    data class Hosting(
+        val manualAddress: String,
+        val fingerprint: String,
+        val discoveryBlocked: Boolean,
+    ) : DuelRoomUiState
+
+    /**
+     * The joiner is browsing for rooms via NSD (docs/tasks/T33.md
+     * point 1); the manual `ip:port` field stays available in the
+     * panel — the path of AC-3 when discovery is blocked.
+     * [discoveryBlocked] explains that browsing found nothing
+     * resolvable and the manual address is the way in.
+     */
+    data class Discovering(val discoveryBlocked: Boolean) : DuelRoomUiState
+
+    /**
+     * The certificate exchange finished and both phones publish their
+     * full SHA-256 fingerprints for the **in-person** comparison
+     * (docs/DUELS.md: «verify in person the full fingerprints of both
+     * certificates before sending game data and fix them for the
+     * room»). The two seats confirm only when the fingerprints
+     * match; a rejection or a timeout is a recoverable error (AC-2).
+     *
+     * @param selfFingerprint this phone's room certificate fingerprint.
+     * @param peerFingerprint the rival phone's fingerprint.
+     */
+    data class VerifyingPairing(
+        val selfFingerprint: String,
+        val peerFingerprint: String,
+    ) : DuelRoomUiState
+
+    /**
+     * The LAN connection failed before the session existed
+     * (docs/tasks/T33.md AC-2: «denying local access, rejecting the
+     * pairing or choosing an unavailable host leads to a recoverable
+     * error, never a dead end»). The panel offers the retry and the
+     * way Home; [reason] is the machine-readable cause.
+     */
+    data class ConnectionFailed(val reason: String) : DuelRoomUiState
 }

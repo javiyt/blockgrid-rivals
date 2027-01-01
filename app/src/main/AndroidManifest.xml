@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- T01: no permissions, no network components nor telemetry (AGENTS.md). -->
+<!-- T01: no permissions, no network components nor telemetry (AGENTS.md).
+     T33 (docs/tasks/T33.md, issue #33): the duel LAN adds the two
+     install-time permissions the local connection needs — INTERNET
+     for the room sockets (a socket permission, not an Internet
+     dependency: docs/DUELS.md) and ACCESS_NETWORK_STATE for the
+     local-network check. No runtime permission is ever requested and
+     no telemetry is collected (AGENTS.md). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="false"

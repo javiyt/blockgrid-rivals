@@ -171,10 +171,10 @@ fun AppRoot(
     /**
      * The duel room ViewModel of docs/tasks/T32.md (issue #32).
      * Optional with a default so the existing call sites and the
-     * instrumented tests keep compiling; production injects `null`
-     * until T33 (#33) supplies the LAN channel source — the Home duel
-     * entry stays disabled with an explanation while it is null (no
-     * invented connection in production, issue out-of-scope clause).
+     * instrumented tests keep compiling; production injects it since
+     * T33 (#33) with the LAN transport — the Home duel entry stays
+     * disabled with an explanation while it is `null` (a catalog
+     * failure, no invented connection in production).
      */
     duelRoomViewModel: DuelRoomViewModel? = null,
     modifier: Modifier = Modifier,

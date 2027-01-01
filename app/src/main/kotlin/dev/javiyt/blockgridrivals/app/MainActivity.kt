@@ -8,7 +8,13 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
+import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
+import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLanTransport
+import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLocalNetworkProbe
+import dev.javiyt.blockgridrivals.app.duel.lan.AndroidNetworkWatcher
+import dev.javiyt.blockgridrivals.app.duel.lan.AndroidNsdService
 import dev.javiyt.blockgridrivals.app.save.DataStoreGameSaveStore
+import dev.javiyt.blockgridrivals.engine.campaign.Campaign
 import dev.javiyt.blockgridrivals.engine.campaign.CampaignLoadResult
 
 /**
@@ -74,6 +80,31 @@ class MainActivity : ComponentActivity() {
             this,
             GameViewModel.Factory(RandomSeedSource(), progressStore, stampStore, saveStore),
         )[GameViewModel::class.java]
+        // T33 (docs/tasks/T33.md, issue #33): the duel room gets its
+        // real transport — the LAN adapter (NSD discovery, the manual
+        // ip:port path and the verified pairing of docs/DUELS.md).
+        // The seams take the application context: the transport
+        // outlives the Activity across rotations, so it never holds an
+        // Activity reference. Production has no in-memory channel
+        // source (the T32 test seam); the room ViewModel lives in the
+        // ViewModelProvider cache and survives the recreation.
+        val duelCampaign: Campaign? =
+            (campaignResult as? CampaignLoadResult.Success)?.campaign
+        val duelRoomViewModel: DuelRoomViewModel? = duelCampaign?.let { campaign ->
+            val lanTransport = AndroidLanTransport(
+                nsd = AndroidNsdService(applicationContext),
+                networkProbe = AndroidLocalNetworkProbe(applicationContext),
+                networkWatcher = AndroidNetworkWatcher(applicationContext),
+            )
+            ViewModelProvider(
+                this,
+                DuelRoomViewModel.Factory(
+                    channelSource = null,
+                    campaign = campaign,
+                    lanTransport = lanTransport,
+                ),
+            )[DuelRoomViewModel::class.java]
+        }
         setContent {
             // T21 (docs/tasks/T21.md): the visual identity of the app —
             // the ink/ivory/turquoise/amber scheme instead of the
@@ -85,13 +116,12 @@ class MainActivity : ComponentActivity() {
                         campaignResult = campaignResult,
                         tutorialViewModel = tutorialViewModel,
                         sound = gameSound,
-                        // T32 (docs/tasks/T32.md, issue #32): the duel
-                        // room needs a channel source; production has
-                        // none until T33 (#33) supplies the LAN
-                        // transport, so the Home duel entry stays
-                        // disabled with an explanation (no invented
-                        // connection in production).
-                        duelRoomViewModel = null,
+                        // T33 (docs/tasks/T33.md, issue #33): the duel
+                        // room is available in production with the LAN
+                        // transport; the Home duel entry opens it only
+                        // when the catalog loaded (a catalog failure
+                        // leaves the entry disabled, the T32 honesty).
+                        duelRoomViewModel = duelRoomViewModel,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }
