@@ -165,6 +165,14 @@ class AndroidLanTransport(
     private val connectTimeoutMillis: Int = DEFAULT_CONNECT_TIMEOUT_MILLIS,
     /** Bound of the in-person pairing gate (testability knob). */
     private val pairingTimeoutMillis: Long = RoomPairing.DEFAULT_TIMEOUT_MILLIS,
+    /**
+     * The room certificate factory, called once per attempt (testability
+     * seam, like [pairingTimeoutMillis]): the default generates a fresh
+     * RSA-2048 certificate, exactly as before. Tests may inject a
+     * pre-generated or deliberately slow factory to control the timing
+     * of the key generation relative to the bounded pairing window.
+     */
+    private val certificateFactory: () -> RoomCertificate = { RoomCertificate.generate() },
 ) : LanTransport {
 
     /** One room attempt: hosting, discovery or a manual join. */
@@ -198,7 +206,11 @@ class AndroidLanTransport(
 
     override fun host() {
         val current = startAttempt()
-        val certificate = RoomCertificate.generate()
+        // The host generates its certificate before hosting: the bounded
+        // pairing window of the joiner must never wait for a key
+        // generation (issue #103). The joiner does the same before
+        // connecting (see connectAndPair).
+        val certificate = certificateFactory()
         val thread = thread("duel-lan-host") { hostLoop(current, certificate) }
         synchronized(lock) { current.serverThread = thread }
         thread.start()
@@ -385,6 +397,18 @@ class AndroidLanTransport(
             }
             current.pairingSocket = socket
         }
+        // The joiner generates its certificate BEFORE connecting
+        // (issue #103): the host's bounded read of our DER (RoomPairing
+        // sets soTimeout = pairingTimeoutMillis before the exchange) is
+        // the only clock-bound step the joiner can stall, and an
+        // RSA-2048 key generation is load-dependent — generating it
+        // after the connect put it INSIDE the host's window: a slow
+        // key generation made the host time out with «pairing-timeout»
+        // while both phones were healthy (the CI flake of issue #103,
+        // and a real failure mode on slow devices with the 10 s
+        // default). Generating it before the connect keeps every step
+        // inside the window event-driven, symmetric with the host.
+        val certificate = certificateFactory()
         try {
             socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
         } catch (_: SocketTimeoutException) {
@@ -397,7 +421,7 @@ class AndroidLanTransport(
             failConnect(current, socket, REASON_HOST_UNAVAILABLE)
             return
         }
-        runPairing(current, socket, RoomCertificate.generate(), isServer = false)
+        runPairing(current, socket, certificate, isServer = false)
     }
 
     private fun failConnect(current: Attempt, socket: Socket, reason: String) {
