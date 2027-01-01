@@ -11,13 +11,13 @@ Stable versions actually built (kept in `gradle/libs.versions.toml` and `gradle/
 | Tool | Version |
 |---|---|
 | JDK | 21 (OpenJDK; tested with 21.0.13) |
-| Gradle (official wrapper) | 8.9 |
-| AGP | 8.5.2 |
-| Kotlin | 1.9.24 (Compose Compiler 1.5.14) |
+| Gradle (official wrapper) | 9.9.4 |
+| AGP | 9.5.3 |
+| Kotlin | 2.5.0 (Compose Compiler ships with Kotlin) |
 | Compose BOM | 2024.06.00 |
 | compileSdk / targetSdk | 34 / 34 |
 | minSdk | 26 |
-| build-tools | 34.0.0 |
+| build-tools | 36.0.0 |
 
 JDK and Android SDK installation (macOS with Homebrew; on other systems use the official installers):
 
@@ -27,7 +27,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 brew install --cask android-commandlinetools
 export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;36.0.0"
 ```
 
 Alternative: Android Studio installs the SDK and accepts licenses from its interface. Android Studio is not needed to build nor to run tests.

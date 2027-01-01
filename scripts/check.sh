@@ -11,7 +11,7 @@
 #   (set -euo pipefail); the Gradle output is shown in full.
 #
 # Environment requirements: JDK 21 and Android SDK (android-34, build-tools
-# 34.0.0), visible via JAVA_HOME/ANDROID_HOME or local.properties (see README).
+# 36.0.0), visible via JAVA_HOME/ANDROID_HOME or local.properties (see README).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
