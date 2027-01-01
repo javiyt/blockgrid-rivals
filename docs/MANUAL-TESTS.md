@@ -186,6 +186,23 @@ The LAN duel (issue #33) needs **two physical phones** on the same router: NSD d
 
 **Pending physical cases (AC-1)**: two devices on the same router without internet reaching Ready and transmitting the L01 proposal. This journey is the place to record them; until a two-phone run is executed, the AC-1 claim stays *pending manual verification* — the emulator suite cannot prove it.
 
+## Journey: simultaneous duel on two phones (manual, T34)
+
+The T34 duel (issue #34) builds on the T33 LAN room: the same two physical phones and the same pairing. What T34 adds is the play itself — the interactive board, the derived rival score and the confirmed result — and the acceptance criteria need **two physical phones** to be recorded.
+
+**Prerequisites**: the T33 journey prerequisites (two physical Android phones on the same router WiFi; internet is not required; the debug APK installed on both).
+
+1. **Create and pair the room** (T33 steps 1–3): phone A creates the L01 room, phone B joins and both confirm the fingerprints in person.
+2. **Play simultaneously**: after the countdown, both phones place moves at (roughly) the same time. Each phone shows **its own board** (drag or tap) and the **rival's points** derived from verified actions — never the rival's live board.
+3. **Finish first and wait**: on L01 the phone that solves the board first (the pair, 14 points) freezes its board and shows «Your board is finished — waiting for the rival» while the other keeps playing; the events keep being processed.
+4. **Confirm the score**: when both boards closed, both phones show the result panel — winner, score (`Score: 14 · 16`), lines, gems and the explanation. The panel is **confirmed** only after both phones compared the canonical result («Result confirmed on both phones»); before the comparison arrives it reads **pending**, and a dropped room is **interrupted** — never decided by silence.
+5. **Swap the roles** (AC-3): repeat the duel exchanging host/joiner and record both scores — the winner rule must point to the same participant in both runs.
+6. **T18 data untouched** (AC-3): before and after the duel, check the Adventure progress, the daily challenge and the stamps — a duel result must not change any of them.
+
+**Automated coverage that already exists**: `DuelPlayJourneyTest` (instrumented, runs on the emulator) pins the dragged piece surviving remote events, the own-board-only screen with the derived rival score, and the provisional vs confirmed result; the JVM suites (`DuelRoomViewModelTest`, `DuelL01Test`, `DuelSessionL01Test`) pin the 14–16 convergence to the same winner, the FINISH ordering, the dedup of simultaneous actions, the invalid release and the T18 isolation.
+
+**Pending physical cases**: AC-1 (two phones L01 ends 14–16 pointing to the same participant even though the one with 14 finishes first), AC-2 (simultaneous actions and an invalid release on real hardware) and AC-3 (role swap with both scores recorded and the T18 data untouched). Until a two-phone run is executed these claims stay *pending manual verification* — the emulator suite cannot prove the WiFi path end to end.
+
 ## Journey: inert empty tray slots (manual, T49)
 
 **Why manual**: the instrumented `EmptyTraySlotTest` pins the behaviour with an injected tray and the seed-0 session, but the TalkBack announcement and the batch continuity on a real device need a human pass (the sheet allows the screen-reader pass to be recorded **or pending**).
@@ -211,5 +228,6 @@ The LAN duel (issue #33) needs **two physical phones** on the same router: NSD d
 | Tutorial skip, drag in Free/Adventure, error/rejection, cross, pause, terminal + reset | the eight existing journey files (automated; see the suite report) |
 | Process death in the background | **this manual journey** |
 | Two phones over the router's WiFi (T33, AC-1) | **the T33 manual journey above** (pending two physical phones); UI states in `DuelLanJourneyTest`, sockets/pairing/TLS in the JVM `duel.lan` suite |
+| Simultaneous duel and confirmed score (T34) | **the T34 manual journey above** (pending two physical phones); drag vs remote events, own-board priority and provisional vs confirmed in `DuelPlayJourneyTest` (automated); convergence, dedup and T18 isolation in the JVM suites |
 | Update over previous beta (data preservation) | **this manual journey** (T28) |
 | Inert empty tray slots (T49, screen-reader pass) | **the T49 manual journey above** (TalkBack pass recorded or pending); behaviour and semantics in `EmptyTraySlotTest` (automated) |

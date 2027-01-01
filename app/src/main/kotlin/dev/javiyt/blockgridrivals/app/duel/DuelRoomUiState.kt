@@ -1,5 +1,9 @@
 package dev.javiyt.blockgridrivals.app.duel
 
+import dev.javiyt.blockgridrivals.duel.DuelOutcome
+import dev.javiyt.blockgridrivals.duel.DuelPlayer
+import dev.javiyt.blockgridrivals.duel.DuelReason
+
 /**
  * The room states of docs/tasks/T32.md (issue #32, AC-2): the six
  * states of the issue — waiting, confirmation, rejection, room full,
@@ -10,6 +14,13 @@ package dev.javiyt.blockgridrivals.app.duel
  * The state is published by [DuelRoomViewModel] as a `StateFlow`; the
  * room lives in the ViewModel, never in a composable, so it survives
  * the recreation of the Activity (AC-7).
+ *
+ * T34 (docs/tasks/T34.md) turns [Running] into a data class carrying
+ * the derived play data and adds [WaitingForRival] and [Result]:
+ * every score value is computed from the verified mirrors, never from
+ * anything a peer sends (docs/DUELS.md: «without trusting sent
+ * points»), and a new snapshot on every mirror change is what
+ * recomposes the scores (a `StateFlow` drops equal values).
  */
 sealed interface DuelRoomUiState {
 
@@ -65,11 +76,67 @@ sealed interface DuelRoomUiState {
     data class Countdown(val secondsLeft: Int) : DuelRoomUiState
 
     /**
-     * The round is running. T32 publishes a minimal state (decision
-     * D7): the session stays accessible for T34's handoff, but remote
-     * placements are not wired yet.
+     * The simultaneous round is in play (T34, docs/tasks/T34.md):
+     * the own board is interactive and the scores are derived from
+     * the verified mirrors — [ownPoints] from the own board,
+     * [rivalPoints] from the mirrored rival board (the phone never
+     * sees the rival's live board). The lines and gems are the
+     * campaign goals of each board. The values change with every
+     * accepted action, which is what recomposes the panel (a
+     * `StateFlow` drops equal snapshots).
      */
-    data object Running : DuelRoomUiState
+    data class Running(
+        val ownPoints: Long,
+        val ownLines: Int,
+        val ownGems: Int,
+        val rivalPoints: Long,
+        val rivalLines: Int,
+        val rivalGems: Int,
+    ) : DuelRoomUiState
+
+    /**
+     * The own board finished and the rival keeps playing (docs/DUELS.md:
+     * «Whoever finishes waits»; T34 AC-5): the own board freezes, the
+     * events keep being processed and the scores keep being derived
+     * from the mirrors. [finishPending] is true when the rival's
+     * FINISH arrived while the own mirror had a gap — the result stays
+     * pending, never adjudicated by silence.
+     */
+    data class WaitingForRival(
+        val ownPoints: Long,
+        val ownLines: Int,
+        val ownGems: Int,
+        val rivalPoints: Long,
+        val rivalLines: Int,
+        val rivalGems: Int,
+        val finishPending: Boolean,
+    ) : DuelRoomUiState
+
+    /**
+     * The result of the round (T34 AC-4/AC-5): the winner, the points
+     * and the goals of both boards, the explanation of the outcome and
+     * whether it is **confirmed** (both phones compared the same
+     * canonical result — docs/DUELS.md «Verify the end of each board,
+     * resolve the duel, and compare the canonical result before
+     * presenting it as confirmed») or **interrupted** (the room
+     * dropped before the confirmation: a pending result, never an
+     * adjudication by silence). All values are derived from the
+     * verified mirrors, from the local phone's perspective.
+     */
+    data class Result(
+        val winner: DuelPlayer?,
+        val outcome: DuelOutcome,
+        val reason: DuelReason,
+        val ownPoints: Long,
+        val rivalPoints: Long,
+        val ownLines: Int,
+        val ownGems: Int,
+        val rivalLines: Int,
+        val rivalGems: Int,
+        val confirmed: Boolean,
+        val interrupted: Boolean,
+        val offerRetry: Boolean,
+    ) : DuelRoomUiState
 
     /**
      * A real incompatibility — a different protocol version or a level
@@ -97,7 +164,12 @@ sealed interface DuelRoomUiState {
      */
     data object RoomFull : DuelRoomUiState
 
-    /** The room was closed: cancel, exit or the peer went away (AC-7). */
+    /**
+     * The room was closed: cancel, exit, the peer went away (AC-7) or
+     * the round wound down after its result. A room that drops during
+     * the round publishes [Result] with [Result.interrupted] instead —
+     * a pending result, never an adjudication by silence (T34 AC-5).
+     */
     data object Closed : DuelRoomUiState
 
     // ----------------------------------------------------------------

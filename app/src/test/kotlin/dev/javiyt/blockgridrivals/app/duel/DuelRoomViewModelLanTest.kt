@@ -213,8 +213,10 @@ class DuelRoomViewModelLanTest {
         assertTrue("The joiner must process the START", pumpUntil(joiner) { it.session?.phase == DuelSessionPhase.PLAYING })
         hostCountdown.finish()
         joinerCountdown.finish()
-        assertEquals(DuelRoomUiState.Running, host.uiState.value)
-        assertEquals(DuelRoomUiState.Running, joiner.uiState.value)
+        // T34: Running carries the derived scores — before any move
+        // both boards are at zero points, lines and gems.
+        assertEquals(DuelRoomUiState.Running(0, 0, 0, 0, 0, 0), host.uiState.value)
+        assertEquals(DuelRoomUiState.Running(0, 0, 0, 0, 0, 0), joiner.uiState.value)
 
         // AC-1: the L01 proposal crossed the LAN channel — both seats
         // pinned the same fingerprint of the same level.
