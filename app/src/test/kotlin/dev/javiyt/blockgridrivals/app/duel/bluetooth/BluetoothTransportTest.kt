@@ -468,6 +468,15 @@ class BluetoothTransportTest {
     private class FakeRfcomm : BluetoothRfcomm {
         private val inbox = LinkedBlockingQueue<RfcommSocket>()
 
+        /** Millisecond-stamped timeline of the fake, for failure messages. */
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        private val t0 = System.nanoTime()
+
+        fun note(what: String) {
+            events.add("${(System.nanoTime() - t0) / 1_000_000}ms $what")
+        }
+
         @Volatile
         var serverLive = false
             private set
@@ -476,6 +485,7 @@ class BluetoothTransportTest {
 
         override fun listen(): RfcommServer {
             serverLive = true
+            note("listen(live=true)")
             return object : RfcommServer {
                 // Per-instance liveness: a closed server stops polling
                 // even if a newer server has already set serverLive
@@ -488,15 +498,21 @@ class BluetoothTransportTest {
                     private set
 
                 override fun accept(): RfcommSocket {
+                    note("accept-start")
                     while (!closed && serverLive) {
-                        inbox.poll(5, TimeUnit.MILLISECONDS)?.let { return it }
+                        inbox.poll(5, TimeUnit.MILLISECONDS)?.let {
+                            note("accept-got")
+                            return it
+                        }
                     }
+                    note("accept-exit(closed=$closed, live=$serverLive)")
                     throw IOException("the server closed")
                 }
 
                 override fun close() {
                     closed = true
                     serverLive = false
+                    note("close(closed=true, live=false)")
                 }
             }
         }
@@ -506,6 +522,7 @@ class BluetoothTransportTest {
             if (!serverLive) {
                 // The service record is gone (one rival per room):
                 // the real socket factory fails the same way.
+                note("open-dead(live=false)")
                 throw IOException("no service record listening")
             }
             val toServer = BytePipe() // joiner writes, host reads
@@ -513,6 +530,7 @@ class BluetoothTransportTest {
             val client = FakeSocket(toServer.writer(), fromServer.reader())
             val serverSide = FakeSocket(fromServer.writer(), toServer.reader())
             inbox.put(serverSide)
+            note("open-put(queueSize=${inbox.size})")
             return client
         }
     }
@@ -600,17 +618,18 @@ class BluetoothTransportTest {
         joiner: RecordingBluetoothListener,
     ): String {
         val threads = Thread.getAllStackTraces().entries
-            .filter { it.key.name.startsWith("duel-bt") }
+            .filter { it.key.name.startsWith("duel-bt") || it.key.name == "Test worker" }
             .joinToString(" | ") { entry ->
-                val frames = entry.value.take(3).joinToString(" <- ") { frame ->
+                val frames = entry.value.take(12).joinToString(" <- ") { frame ->
                     "${frame.methodName}:${frame.lineNumber}"
                 }
                 "${entry.key.name}=${entry.key.state}[$frames]"
             }
+        val timeline = synchronized(rfcomm.events) { rfcomm.events.takeLast(14).joinToString("; ") }
         return "rfcommServerLive=${rfcomm.serverLive}; " +
             "host(failure=${host.failureReason}, self=${host.selfName}, peer=${host.peerName}); " +
-            "joiner(failure=${joiner.failureReason}, self=${joiner.selfName}, peer=${joiner.peerName}); " +
-            "threads=[${threads.ifEmpty { "none" }}]"
+            "joiner(failure=${joiner.failureReason}, joining=${joiner.joiningDeviceName}, self=${joiner.selfName}); " +
+            "threads=[${threads.ifEmpty { "none" }}]; timeline=[$timeline]"
     }
 
     /** The recording listener: every event is captured with its thread. */
