@@ -29,7 +29,7 @@ class LanDuelChannelTest {
         val (host, joiner) = pipePair()
         val payload = "L01 proposal bytes".toByteArray()
         host.write(payload)
-        val received = awaitRead(joiner)
+        val received = awaitAllBytes(joiner, payload.size)
         assertArrayEquals(payload, received)
         host.close()
         joiner.close()
@@ -42,7 +42,10 @@ class LanDuelChannelTest {
         // and reassemble on the other side without a single lost byte.
         val payload = ByteArray(2000) { (it % 251).toByte() }
         host.write(payload)
-        val received = awaitRead(joiner, maxBytes = 4096)
+        // read(maxBytes) may hand back a partial frame while the reader
+        // thread is still draining the stream: accumulate every chunk
+        // until the whole payload arrived, byte-exactly, nothing lost.
+        val received = awaitAllBytes(joiner, payload.size)
         assertArrayEquals(payload, received)
         host.close()
         joiner.close()
@@ -189,16 +192,35 @@ class LanDuelChannelTest {
         return host to joiner
     }
 
-    /** Reads until at least one byte arrives, or fails after the timeout. */
-    private fun awaitRead(channel: DuelChannel, maxBytes: Int = 4096): ByteArray {
+    /**
+     * Reads until the expected number of bytes arrived, or fails after
+     * the timeout. [DuelChannel.read] may legitimately return a partial
+     * frame while the reader thread is still draining the stream (the
+     * contract `fragmentedReadsYieldPartialFrames` documents), so the
+     * payload is accumulated across reads and compared byte-exactly:
+     * a lost byte or an early end of stream fails the expectation.
+     */
+    private fun awaitAllBytes(channel: DuelChannel, expectedBytes: Int): ByteArray {
+        val received = ByteArray(expectedBytes)
+        var filled = 0
         val deadline = System.currentTimeMillis() + 5_000
-        while (System.currentTimeMillis() < deadline) {
-            val data = channel.read(maxBytes)
-            if (data != null && data.isNotEmpty()) return data
-            Thread.sleep(5)
+        while (filled < expectedBytes && System.currentTimeMillis() < deadline) {
+            val chunk = channel.read(expectedBytes - filled)
+                ?: run {
+                    fail("the channel ended before $expectedBytes byte(s) drained")
+                    return ByteArray(0)
+                }
+            if (chunk.isNotEmpty()) {
+                System.arraycopy(chunk, 0, received, filled, chunk.size)
+                filled += chunk.size
+            } else {
+                Thread.sleep(5)
+            }
         }
-        fail("no data arrived within the timeout")
-        return ByteArray(0)
+        if (filled < expectedBytes) {
+            fail("only $filled of $expectedBytes byte(s) arrived within the timeout")
+        }
+        return received
     }
 
     /** Reads until null (EOF) or fails after the timeout. */
