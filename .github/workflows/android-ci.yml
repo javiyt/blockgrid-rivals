@@ -54,7 +54,7 @@ jobs:
       # Diagnosis (T02): test reports (XML/HTML) and lint when the job fails.
       - name: Upload test and lint reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: verification-reports
           path: |
