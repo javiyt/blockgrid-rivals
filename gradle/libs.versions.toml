@@ -1,16 +1,22 @@
 # Version catalog (single source of truth).
-# Stable versions actually compiled in T01 (see docs/ARCHITECTURE.md):
-#   JDK 21 · Gradle 8.9 (wrapper) · AGP 8.5.2 · Kotlin 1.9.24 · Compose BOM 2024.06.00
-#   (Compose Compiler 1.5.14) · compileSdk/targetSdk 34 · minSdk 26 · build-tools 34.0.0
+# Stable versions currently compiled (see docs/ARCHITECTURE.md):
+#   JDK 21 · Gradle 9.9.4 (wrapper) · AGP 9.5.3 · Kotlin 2.5.0 · Compose BOM 2024.06.00
+#   (Compose Compiler ships with Kotlin via org.jetbrains.kotlin.plugin.compose) ·
+#   compileSdk/targetSdk 34 · minSdk 26 · build-tools 36.0.0 (AGP 9.5 default)
+#
+# AGP 9.5 requires Gradle >= 9.6.0 and build-tools >= 36.0.0; the AGP 8.x line
+# is incompatible with Gradle >= 9.6 (removed InternalProblems API), so AGP and
+# the wrapper must be upgraded together. With AGP 9.x, Kotlin support is built
+# into the plugin (no kotlin-android plugin); KGP is aligned to the version
+# declared by kotlin-jvm / kotlin-compose (2.5.0).
 
 [versions]
-agp = "8.5.2"
-kotlin = "1.9.24"
+agp = "9.5.3"
+kotlin = "2.5.0"
 compileSdk = "34"
 minSdk = "26"
 targetSdk = "34"
 composeBom = "2024.06.00"
-composeCompiler = "1.5.14"
 activityCompose = "1.9.0"
 lifecycle = "2.8.4"
 junit = "4.13.2"
@@ -38,5 +44,8 @@ androidx-datastore-preferences = { group = "androidx.datastore", name = "datasto
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+# No kotlin-android entry: since AGP 9.0, Kotlin support is built into the
+# Android plugin (see developer.android.com/build/migrate-to-built-in-kotlin).
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+# Compose Compiler is versioned with Kotlin since 2.0; no separate version entry.
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
