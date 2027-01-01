@@ -89,6 +89,12 @@ fun TutorialRoot(
         selectedAnchor = selectedAnchor,
         dragAnchor = dragAnchor,
         onSlotTap = { slot ->
+            // T49: a spent slot is a no-op, exactly like the game
+            // (GameRoot.onSlotTap): the gap preserves the current
+            // selection and the marked anchor.
+            if (uiState.game.deal.tray.pieces.getOrNull(slot) == null) {
+                return@TutorialScreen
+            }
             // A new selection context clears the marked anchor and the
             // drag, exactly like the game (T09, point 1).
             selectedAnchorPacked = NO_SELECTION

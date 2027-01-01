@@ -363,6 +363,13 @@ fun GameRoot(
             }
         },
         onSlotTap = { slot ->
+            // T49 (defence in depth): a spent slot is a no-op that
+            // preserves the current selection, cursor, marked anchor and
+            // rejection; the rendering already keeps the gap inert and
+            // the engine INVALID_SLOT stays the last line of defence.
+            if (gameState.deal.tray.pieces.getOrNull(slot) == null) {
+                return@GameScreen
+            }
             // A new selection context (selecting another slot or
             // cancelling) clears the transient rejection and the marked
             // anchor (T09, point 1).
@@ -1806,10 +1813,15 @@ internal fun TrayRow(
                     PieceDescription.patternOf(rendered),
                 )
             } ?: stringResource(R.string.slot_empty)
+            // T49: an empty slot is inert — it never carries the
+            // selection highlight nor the selected description; the
+            // gap only becomes interactive when the batch is replenished
+            // (Free) or the finite batches continue (campaign and daily).
+            val occupied = shape != null
             // The selection is published as semantics too (T09, point
             // 1), so the instrumented tests do not depend on colors.
             val slotDescription = stringResource(
-                if (slot == selectedSlot) {
+                if (occupied && slot == selectedSlot) {
                     R.string.tray_slot_selected_description
                 } else {
                     R.string.tray_slot_description
@@ -1819,7 +1831,7 @@ internal fun TrayRow(
             )
             TraySlot(
                 shape = shape,
-                selected = slot == selectedSlot,
+                selected = occupied && slot == selectedSlot,
                 contentDescription = slotDescription,
                 onTap = { onSlotTap(slot) },
                 modifier = Modifier.testTag("tray_slot_$slot"),
@@ -1847,7 +1859,10 @@ private fun TraySlot(
                 },
                 shape = BlockGridShape.TRAY_SLOT,
             )
-            .clickable(onClick = onTap)
+            // T49: only an occupied slot is clickable — the empty gap
+            // publishes no click action and ignores taps (the GameRoot
+            // handler also guards the empty slot: defence in depth).
+            .then(if (shape != null) Modifier.clickable(onClick = onTap) else Modifier)
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
