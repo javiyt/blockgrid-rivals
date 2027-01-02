@@ -23,6 +23,10 @@ The rule is strictly best-effort: a capture problem never masks the real failure
 
 For the performance measurement of a long game (smoothness and consumption — T27), see [Performance evidence](performance.md) and the `scripts/perf.sh` driver documented there; it reuses the same device-detection contract as `scripts/instrumented.sh`.
 
+## JVM test tier (Robolectric, T42)
+
+The UI journeys also run on the JVM — **no device or emulator needed**: `GameScreenTest` (the reference class of the migration) and the harness behind it run under Robolectric inside `./scripts/check.sh` (`:app:testDebugUnitTest`), the same fast gate CI runs. The configuration is `app/src/test/resources/robolectric.properties` (simulated SDK 34 = targetSdk; reference device pixel_5, 1080×2340 px ≈ 393×846 dp). The instrumented suite in `app/src/androidTest` remains the on-demand on-device tier (`scripts/instrumented.sh` above). Full documentation of the migration is T46.
+
 ## Reproducible emulator setup
 
 The CI job self-scripts the AVD with the SDK command line tools only (no Android Studio). The same recipe works locally — verified on an arm64 host with the `android-34/google_apis/arm64-v8a` and `android-26/google_apis/arm64-v8a` images, and on CI with the `x86_64` variants:
