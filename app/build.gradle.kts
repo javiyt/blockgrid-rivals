@@ -102,6 +102,31 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // T42 (docs/tasks/T42.md point 1): the Compose journeys run on the JVM
+    // through Robolectric. isIncludeAndroidResources exposes the real
+    // resources/assets to the sandbox; the nine --add-opens flags are the
+    // exact list of the official Robolectric getting-started guide for
+    // JDK 17+ (the project runs JDK 21). Test-only: the flags widen
+    // reflection in the forked unit-test JVM, never in the app.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.jvmArgs(
+                    "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                    "--add-opens=java.base/java.util=ALL-UNNAMED",
+                    "--add-opens=java.base/java.io=ALL-UNNAMED",
+                    "--add-opens=java.base/java.net=ALL-UNNAMED",
+                    "--add-opens=java.base/java.security=ALL-UNNAMED",
+                    "--add-opens=java.base/java.text=ALL-UNNAMED",
+                    "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                    "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
+                    "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+                )
+            }
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -163,6 +188,17 @@ dependencies {
 
     // Unit tests of the ViewModel and the board geometry (T08).
     testImplementation(libs.junit)
+
+    // T42 (docs/tasks/T42.md point 2): the Compose journeys run on the JVM
+    // through Robolectric. Test-only — none of these enter the APK. The
+    // BOM is declared here too because platform constraints of the main
+    // implementation do not reach the test configurations (same reason as
+    // the androidTest block above).
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.junit)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.robolectric)
 }
 
 // The asset merge tasks must see the generated campaign.json: the copy

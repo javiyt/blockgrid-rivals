@@ -166,6 +166,10 @@ class RoomPairing(
             Result.failure(REASON_CERTIFICATE_MISMATCH)
         } catch (_: java.net.SocketTimeoutException) {
             Result.failure(REASON_PAIRING_TIMEOUT)
+        } catch (_: java.net.SocketException) {
+            // The peer explicitly closed the connection (rejection or cancel).
+            // Map this to pairing-rejected, not failed (AC-2: recoverable).
+            Result.failure(REASON_PAIRING_REJECTED)
         } catch (_: Exception) {
             Result.failure(REASON_PAIRING_FAILED)
         }

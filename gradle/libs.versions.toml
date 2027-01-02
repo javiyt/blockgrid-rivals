@@ -26,6 +26,16 @@ activityCompose = "1.9.0"
 lifecycle = "2.8.4"
 junit = "4.13.2"
 androidxTestJunit = "1.1.5"
+# T42 (docs/tasks/T42.md point 2): Robolectric for the JVM Compose journeys.
+# 4.18.1 is the current stable line; 4.19-beta-1 is a prerelease and is
+# forbidden by the task sheet.
+robolectric = "4.18.1"
+# T42: androidx.test:core pinned to the stable version the test graph
+# resolves: 1.7.0 depends on androidx.test:monitor 1.8.0, exactly what
+# Robolectric 4.18.1 requires (androidx.test.ext:junit 1.1.5 pulls core
+# 1.5.0 transitively; the explicit entry keeps the JVM source set off
+# transitivity — verified with :app:dependencies at implementation time).
+androidxTestCore = "1.7.0"
 # T17 (docs/tasks/T17.md): private preferences storage with a versioned
 # serializer; only the :app module consumes it (docs/ARCHITECTURE.md).
 datastore = "1.1.1"
@@ -40,6 +50,10 @@ androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-toolin
 androidx-lifecycle-viewmodel-ktx = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-test-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestJunit" }
+# T42: explicit androidx.test:core (ApplicationProvider in the JVM harness).
+androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
+# T42: Robolectric sandbox for the JVM Compose journeys.
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
