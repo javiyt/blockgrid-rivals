@@ -1,5 +1,6 @@
 package dev.javiyt.blockgridrivals.app.duel
 
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPeer
 import dev.javiyt.blockgridrivals.duel.DuelOutcome
 import dev.javiyt.blockgridrivals.duel.DuelPlayer
 import dev.javiyt.blockgridrivals.duel.DuelReason
@@ -299,4 +300,31 @@ sealed interface DuelRoomUiState {
         val selfName: String,
         val peerName: String,
     ) : DuelRoomUiState
+
+    // ----------------------------------------------------------------
+    // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct states.
+    // The picker, the connecting state and the in-person fingerprint
+    // comparison; every failure reuses [ConnectionFailed] (AC-2:
+    // recoverable, never a dead end).
+    // ----------------------------------------------------------------
+
+    /**
+     * The picker of nearby phones over Wi-Fi Direct (issue #37 point
+     * 1): the system P2P discovery produced [devices]. An empty list
+     * is a valid state — no phone is nearby **yet** — and the panel
+     * keeps the way out, it is never an error (AC-2).
+     */
+    data class SelectingWifiP2pDevice(
+        val devices: List<WifiP2pPeer>,
+        val empty: Boolean,
+    ) : DuelRoomUiState
+
+    /**
+     * The joiner is connecting to the phone [deviceName] through the
+     * P2P group (issue #37 point 2): the group forms, the group
+     * owner listens on the documented port and this seat dials the
+     * negotiated `groupOwnerAddress` (docs/DUELS.md). The in-person
+     * fingerprint comparison that follows reuses [VerifyingPairing].
+     */
+    data class WifiP2pConnecting(val deviceName: String) : DuelRoomUiState
 }

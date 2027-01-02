@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import dev.javiyt.blockgridrivals.R
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransportReasons
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPeer
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPermissionRequest
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pTransportReasons
 import dev.javiyt.blockgridrivals.app.BoardGrid
 import dev.javiyt.blockgridrivals.app.BoardPreview
 import dev.javiyt.blockgridrivals.app.NO_SELECTION
@@ -84,6 +87,9 @@ import kotlinx.coroutines.delay
  * Bluetooth duel mode**, through the optional
  * [bluetoothPermissionRequest] gate (MainActivity owns the launcher);
  * without it the picker is opened directly (the instrumented tests).
+ * T37 (docs/tasks/T37.md, issue #37) adds the Wi-Fi Direct transport:
+ * the picker of nearby phones, the connecting panel and the Wi-Fi
+ * Direct discovery-permission gate ([wifiP2pPermissionRequest]).
  */
 @Composable
 fun DuelRoomScreen(
@@ -97,6 +103,14 @@ fun DuelRoomScreen(
      * the tests and the LAN-only rooms leave it `null`.
      */
     bluetoothPermissionRequest: BluetoothPermissionRequest? = null,
+    /**
+     * The Wi-Fi Direct discovery-permission gate of T37 (issue #37
+     * point 1): `NEARBY_WIFI_DEVICES` on API ≥ 33, `ACCESS_FINE_LOCATION`
+     * below; invoked when the user picks the Wi-Fi Direct join path.
+     * Production injects the Activity launcher, the tests and the
+     * LAN/Bluetooth-only rooms leave it `null`.
+     */
+    wifiP2pPermissionRequest: WifiP2pPermissionRequest? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -120,7 +134,7 @@ fun DuelRoomScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (val current = state) {
-            is DuelRoomUiState.Lobby -> LobbyPanel(viewModel, bluetoothPermissionRequest)
+            is DuelRoomUiState.Lobby -> LobbyPanel(viewModel, bluetoothPermissionRequest, wifiP2pPermissionRequest)
 
             is DuelRoomUiState.WaitingForPeer -> InfoPanel(
                 tag = "duel_waiting",
@@ -224,6 +238,15 @@ fun DuelRoomScreen(
                     } else {
                         null
                     },
+                // T37 (issue #37 point 1): the Wi-Fi Direct radio-off
+                // failure offers the system Wi-Fi settings — the same
+                // honesty rule (the app never toggles the radio).
+                onOpenWifiSettings =
+                    if (current.reason == WifiP2pTransportReasons.RADIO_OFF) {
+                        { viewModel.openWifiP2pSettings() }
+                    } else {
+                        null
+                    },
             )
 
             // T36 (docs/tasks/T36.md, issue #36): the classic Bluetooth
@@ -250,6 +273,21 @@ fun DuelRoomScreen(
                 onConfirm = { viewModel.confirmBluetoothPairing() },
                 onReject = { viewModel.rejectBluetoothPairing() },
             )
+
+            // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct
+            // panels — the nearby-phone picker and the connecting
+            // state; the in-person comparison reuses the shared
+            // VerifyingPairing fingerprint panel (T33).
+            is DuelRoomUiState.SelectingWifiP2pDevice -> SelectingWifiP2pDevicePanel(
+                state = current,
+                onJoinDevice = { viewModel.joinRoomWifiP2p(it) },
+                onBack = viewModel::recreate,
+            )
+
+            is DuelRoomUiState.WifiP2pConnecting -> WifiP2pConnectingPanel(
+                state = current,
+                onCancel = onExit,
+            )
         }
     }
 }
@@ -265,6 +303,7 @@ private const val DUEL_LAN_PUMP_INTERVAL_MS: Long = 50L
 private fun ColumnScope.LobbyPanel(
     viewModel: DuelRoomViewModel,
     bluetoothPermissionRequest: BluetoothPermissionRequest?,
+    wifiP2pPermissionRequest: WifiP2pPermissionRequest?,
 ) {
     // The selection is transient view state (docs/ARCHITECTURE.md):
     // the first catalog level starts selected, the tap changes it and
@@ -276,35 +315,60 @@ private fun ColumnScope.LobbyPanel(
 
     // T36 (issue #36): the transport selector — the lobby plays over
     // the LAN by default; the Bluetooth entry lists the paired
-    // devices. The selector only renders when a Bluetooth transport
-    // is present (the T32/T33 tests keep the LAN-only lobby).
+    // devices. T37 (issue #37) adds the Wi-Fi Direct entry: the two
+    // phones pick each other through the system P2P discovery and the
+    // group forms without a router. The selector only renders when a
+    // transport is present (the T32/T33 tests keep the
+    // LAN-only lobby).
     var useBluetooth by remember { mutableStateOf(false) }
+    var useWifiP2p by remember { mutableStateOf(false) }
     Text(
         text = stringResource(R.string.duel_lobby_title),
         style = MaterialTheme.typography.headlineSmall,
         modifier = Modifier.testTag("duel_lobby_title"),
     )
-    if (viewModel.bluetoothBacked) {
+    if (viewModel.bluetoothBacked || viewModel.wifiP2pBacked) {
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(
-                onClick = { useBluetooth = false },
+                onClick = {
+                    useBluetooth = false
+                    useWifiP2p = false
+                },
                 modifier = Modifier
                     .weight(1f)
                     .testTag("duel_transport_lan"),
             ) {
                 Text(text = stringResource(R.string.duel_transport_lan))
             }
-            Button(
-                onClick = { useBluetooth = true },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("duel_transport_bluetooth"),
-            ) {
-                Text(text = stringResource(R.string.duel_transport_bluetooth))
+            if (viewModel.bluetoothBacked) {
+                Button(
+                    onClick = {
+                        useBluetooth = true
+                        useWifiP2p = false
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("duel_transport_bluetooth"),
+                ) {
+                    Text(text = stringResource(R.string.duel_transport_bluetooth))
+                }
+            }
+            if (viewModel.wifiP2pBacked) {
+                Button(
+                    onClick = {
+                        useWifiP2p = true
+                        useBluetooth = false
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("duel_transport_wifi_p2p"),
+                ) {
+                    Text(text = stringResource(R.string.duel_transport_wifi_p2p))
+                }
             }
         }
     }
@@ -351,8 +415,27 @@ private fun ColumnScope.LobbyPanel(
             if (levelId != null) {
                 // T36 (issue #36): the Bluetooth host listens on the
                 // fixed service UUID; the LAN path is untouched.
-                if (useBluetooth) viewModel.createRoomBluetooth(levelId)
-                else viewModel.createRoom(levelId)
+                // T37 (issue #37): the Wi-Fi Direct creator opens the
+                // picker — the level is pinned at creation (decision
+                // D4) and the P2P connection is requested with the
+                // phone chosen there.
+                when {
+                    useBluetooth -> viewModel.createRoomBluetooth(levelId)
+                    useWifiP2p -> {
+                        // The discovery permission prompt runs **now**
+                        // — when the user selects the Wi-Fi Direct
+                        // duel mode — never before (issue #37 point 1).
+                        val request = wifiP2pPermissionRequest
+                        if (request == null) {
+                            viewModel.createRoomWifiP2p(levelId)
+                        } else {
+                            request.request { granted ->
+                                if (granted) viewModel.createRoomWifiP2p(levelId)
+                            }
+                        }
+                    }
+                    else -> viewModel.createRoom(levelId)
+                }
             }
         },
         modifier = Modifier
@@ -364,20 +447,36 @@ private fun ColumnScope.LobbyPanel(
     Spacer(Modifier.height(8.dp))
     Button(
         onClick = {
-            if (!useBluetooth) {
+            if (!useBluetooth && !useWifiP2p) {
                 viewModel.joinRoom()
                 return@Button
             }
-            // T36 (issue #36 point 1): the BLUETOOTH_CONNECT prompt
-            // (API ≥ 31 only) runs **now** — when the user selects the
-            // Bluetooth duel mode — never before; the picker opens only
-            // with the permission granted.
-            val request = bluetoothPermissionRequest
+            if (useBluetooth) {
+                // T36 (issue #36 point 1): the BLUETOOTH_CONNECT prompt
+                // (API ≥ 31 only) runs **now** — when the user selects
+                // the Bluetooth duel mode — never before; the picker
+                // opens only with the permission granted.
+                val request = bluetoothPermissionRequest
+                if (request == null) {
+                    viewModel.openBluetoothDevicePicker()
+                } else {
+                    request.request { granted ->
+                        if (granted) viewModel.openBluetoothDevicePicker()
+                    }
+                }
+                return@Button
+            }
+            // T37 (issue #37 point 1): the Wi-Fi Direct discovery
+            // permission prompt (NEARBY_WIFI_DEVICES on API ≥ 33,
+            // ACCESS_FINE_LOCATION below) runs **now** — when the user
+            // selects the Wi-Fi Direct duel mode — never before; the
+            // picker opens only with the permission granted.
+            val request = wifiP2pPermissionRequest
             if (request == null) {
-                viewModel.openBluetoothDevicePicker()
+                viewModel.openWifiP2pDevicePicker()
             } else {
                 request.request { granted ->
-                    if (granted) viewModel.openBluetoothDevicePicker()
+                    if (granted) viewModel.openWifiP2pDevicePicker()
                 }
             }
         },
@@ -1114,6 +1213,7 @@ private fun ColumnScope.ConnectionFailedPanel(
     onRetry: () -> Unit,
     onExit: () -> Unit,
     onOpenBluetoothSettings: (() -> Unit)? = null,
+    onOpenWifiSettings: (() -> Unit)? = null,
 ) {
     Text(
         text = stringResource(R.string.duel_connection_failed),
@@ -1148,6 +1248,20 @@ private fun ColumnScope.ConnectionFailedPanel(
                 .testTag("duel_bt_open_settings"),
         ) {
             Text(text = stringResource(R.string.duel_bt_open_settings))
+        }
+    }
+    if (onOpenWifiSettings != null) {
+        // T37 (issue #37 point 1): the Wi-Fi Direct radio-off failure
+        // offers the system Wi-Fi settings — the app never toggles the
+        // radio itself.
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = onOpenWifiSettings,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("duel_p2p_open_settings"),
+        ) {
+            Text(text = stringResource(R.string.duel_p2p_open_settings))
         }
     }
     Spacer(Modifier.height(8.dp))
@@ -1339,5 +1453,110 @@ private fun ColumnScope.BluetoothPairingPanel(
             .testTag("duel_bt_reject_pairing"),
     ) {
         Text(text = stringResource(R.string.duel_bt_reject_pairing))
+    }
+}
+
+// ------------------------------------------------------------------
+// T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct panels. Two
+// phones pick each other through the **system P2P discovery** — no
+// router, no manual address — and the group forms over Wi-Fi Direct;
+// the group owner listens on the documented port while the group
+// client dials the negotiated `groupOwnerAddress` (docs/DUELS.md).
+// The in-person comparison reuses the shared VerifyingPairing
+// fingerprint panel (T33). Every failure reuses the recoverable
+// ConnectionFailed panel (AC-2).
+// ------------------------------------------------------------------
+
+/**
+ * The nearby-phone picker (issue #37 point 1): the system P2P
+ * discovery produced the phones. An empty list is a valid state — no
+ * phone is nearby **yet** — the panel keeps the way out and is never
+ * an error (AC-2). The names are in-memory only — no persistent
+ * identifier is ever recorded (issue #37 point 3).
+ */
+@Composable
+private fun ColumnScope.SelectingWifiP2pDevicePanel(
+    state: DuelRoomUiState.SelectingWifiP2pDevice,
+    onJoinDevice: (WifiP2pPeer) -> Unit,
+    onBack: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_p2p_select_device),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_p2p_select_device"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_p2p_select_device_explanation),
+        modifier = Modifier.testTag("duel_p2p_select_device_explanation"),
+    )
+    if (state.empty) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.duel_p2p_no_devices),
+            modifier = Modifier.testTag("duel_p2p_no_devices"),
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        state.devices.forEachIndexed { index, device ->
+            Button(
+                onClick = { onJoinDevice(device) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("duel_p2p_device_$index"),
+            ) {
+                Text(text = device.deviceName)
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onBack,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
+    }
+}
+
+/**
+ * The joiner is connecting to the phone [DuelRoomUiState.WifiP2pConnecting.deviceName]
+ * through the P2P group (issue #37 point 2): the group forms, the
+ * group owner listens on the documented port and this seat dials the
+ * negotiated `groupOwnerAddress` (docs/DUELS.md). The in-person
+ * fingerprint comparison that follows reuses the shared
+ * VerifyingPairing panel (T33).
+ */
+@Composable
+private fun ColumnScope.WifiP2pConnectingPanel(
+    state: DuelRoomUiState.WifiP2pConnecting,
+    onCancel: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.duel_p2p_connecting, state.deviceName),
+        style = MaterialTheme.typography.headlineSmall,
+        modifier = Modifier.testTag("duel_p2p_connecting"),
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = stringResource(R.string.duel_p2p_connecting_explanation),
+        modifier = Modifier.testTag("duel_p2p_connecting_explanation"),
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onCancel,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("duel_cancel"),
+    ) {
+        Text(text = stringResource(R.string.duel_cancel))
     }
 }

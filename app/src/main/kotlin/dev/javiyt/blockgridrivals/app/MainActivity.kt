@@ -18,6 +18,12 @@ import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothRfcomm
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidBluetoothTransport
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.AndroidPairedDeviceSource
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.AndroidWifiP2pDiscovery
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.AndroidWifiP2pHardware
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.AndroidWifiP2pPermissions
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.AndroidWifiP2pSockets
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.AndroidWifiP2pTransport
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPermissionRequest
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLanTransport
 import dev.javiyt.blockgridrivals.app.duel.lan.AndroidLocalNetworkProbe
@@ -75,6 +81,37 @@ class MainActivity : ComponentActivity() {
         if (needsPrompt) {
             pendingBluetoothPermission = onResult
             bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            onResult(true)
+        }
+    }
+
+    // T37 (docs/tasks/T37.md, issue #37 point 1): the Wi-Fi Direct
+    // discovery prompt — NEARBY_WIFI_DEVICES on API ≥ 33,
+    // ACCESS_FINE_LOCATION below (the manifest caps the location
+    // permission at SDK 32). The launcher is registered once; the
+    // request runs **only when the user selects the Wi-Fi Direct duel
+    // mode** (the lobby entries), never before — the T36 precedent.
+    private var pendingWifiP2pPermission: ((Boolean) -> Unit)? = null
+
+    private val wifiP2pPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        pendingWifiP2pPermission?.invoke(granted)
+        pendingWifiP2pPermission = null
+    }
+
+    /** The permission gate handed to the duel room screen (T37). */
+    private val wifiP2pPermissionRequest = WifiP2pPermissionRequest { onResult ->
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        val needsPrompt = checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
+        if (needsPrompt) {
+            pendingWifiP2pPermission = onResult
+            wifiP2pPermissionLauncher.launch(permission)
         } else {
             onResult(true)
         }
@@ -146,6 +183,17 @@ class MainActivity : ComponentActivity() {
                 devices = AndroidPairedDeviceSource(applicationContext),
                 rfcomm = AndroidBluetoothRfcomm(applicationContext),
             )
+            // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct
+            // transport — the system P2P discovery + TCP over the group
+            // link with the T33 verified pairing, no router. The seams
+            // take the application context like the other transports:
+            // the transport outlives the Activity across rotations.
+            val wifiP2pTransport = AndroidWifiP2pTransport(
+                hardware = AndroidWifiP2pHardware(applicationContext),
+                permissions = AndroidWifiP2pPermissions(applicationContext),
+                discovery = AndroidWifiP2pDiscovery(applicationContext),
+                sockets = AndroidWifiP2pSockets(),
+            )
             ViewModelProvider(
                 this,
                 DuelRoomViewModel.Factory(
@@ -161,6 +209,9 @@ class MainActivity : ComponentActivity() {
                     // T36 (docs/tasks/T36.md, issue #36): the Bluetooth
                     // transport of the duel room.
                     bluetoothTransport = bluetoothTransport,
+                    // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi
+                    // Direct transport of the duel room.
+                    wifiP2pTransport = wifiP2pTransport,
                 ),
             )[DuelRoomViewModel::class.java]
         }
@@ -185,6 +236,10 @@ class MainActivity : ComponentActivity() {
                         // BLUETOOTH_CONNECT gate of the Bluetooth duel
                         // mode (API ≥ 31 only, prompted on demand).
                         bluetoothPermissionRequest = bluetoothPermissionRequest,
+                        // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi
+                        // Direct discovery-permission gate (API ≥ 33:
+                        // NEARBY_WIFI_DEVICES, below: ACCESS_FINE_LOCATION).
+                        wifiP2pPermissionRequest = wifiP2pPermissionRequest,
                         modifier = Modifier.safeDrawingPadding(),
                     )
                 }

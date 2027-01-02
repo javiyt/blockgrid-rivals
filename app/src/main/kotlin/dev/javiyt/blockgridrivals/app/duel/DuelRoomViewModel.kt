@@ -7,6 +7,10 @@ import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothDeviceList
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransport
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothTransportListener
 import dev.javiyt.blockgridrivals.app.duel.channel.StreamDuelChannel
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPeer
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pTransport
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pTransportListener
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pTransportReasons
 import dev.javiyt.blockgridrivals.app.duel.lan.LanDuelChannel
 import dev.javiyt.blockgridrivals.app.duel.lan.LanTransport
 import dev.javiyt.blockgridrivals.app.duel.lan.LanTransportListener
@@ -83,6 +87,16 @@ internal const val REASON_INVALID_ADDRESS: String = "invalid-address"
  * room on the fixed service UUID, [joinRoomBluetooth] connects to one
  * paired device and [openBluetoothDevicePicker] lists them; the
  * in-person pair confirmation publishes [DuelRoomUiState.BluetoothPairing]
+ * and the confirmed channel feeds the same [adoptRoomChannel] path.
+ *
+ * T37 (docs/tasks/T37.md, issue #37) adds the Wi-Fi Direct transport:
+ * the optional [wifiP2pTransport] seam (`WifiP2pManager` + TCP over the
+ * P2P group + the T33 verified pairing). [createRoomWifiP2p] and
+ * [openWifiP2pDevicePicker] open the picker of nearby phones, [joinRoomWifiP2p]
+ * requests the P2P connection with the chosen phone — the creator can
+ * be the group owner **or** the group client (docs/DUELS.md) — and the
+ * group owner listens on the documented port while the group client
+ * dials the negotiated `groupOwnerAddress`.
  * and every failure reuses [DuelRoomUiState.ConnectionFailed] (AC-2).
  * The session is built in this ViewModel — never in the transport —
  * and the channel handed over is the same [dev.javiyt.blockgridrivals.
@@ -120,11 +134,19 @@ class DuelRoomViewModel(
      * under [roomLock].
      */
     private val bluetoothTransport: BluetoothTransport? = null,
+    /**
+     * The Wi-Fi Direct transport of T37 (#37): `null` keeps the
+     * LAN/Bluetooth behaviour (the T32–T36 tests keep compiling
+     * unchanged); production injects the `WifiP2pManager` + TCP + T33
+     * TLS pairing adapter. The callbacks arrive on transport threads —
+     * every room mutation runs under [roomLock].
+     */
+    private val wifiP2pTransport: WifiP2pTransport? = null,
     /** The 3 s / 10 s / 30 s recovery limits (only consulted with a clock). */
     private val recoveryLimits: DuelRecoveryLimits = DuelRecoveryLimits(),
     /** The injectable recovery ticker seam (D7); defaults to the scope-based ticker. */
     recoveryTicker: DuelRecoveryTicker? = null,
-) : ViewModel(), LanTransportListener, BluetoothTransportListener {
+) : ViewModel(), LanTransportListener, BluetoothTransportListener, WifiP2pTransportListener {
 
     /** The countdown seam (D6): manual in tests, scope-based in production. */
     private val countdown: DuelCountdown = countdown ?: CoroutineDuelCountdown(viewModelScope)
@@ -157,8 +179,15 @@ class DuelRoomViewModel(
      */
     val bluetoothBacked: Boolean = bluetoothTransport != null
 
+    /**
+     * True when the Wi-Fi Direct transport of T37 (issue #37) is
+     * present: the screen renders the transport selector and the pump
+     * loop covers the Wi-Fi Direct rooms too.
+     */
+    val wifiP2pBacked: Boolean = wifiP2pTransport != null
+
     /** True when any real transport is present (the pump-loop gate). */
-    val transportBacked: Boolean get() = lanBacked || bluetoothBacked
+    val transportBacked: Boolean get() = lanBacked || bluetoothBacked || wifiP2pBacked
 
     /**
      * The live session, exposed for the board render (its immutable
@@ -199,12 +228,19 @@ class DuelRoomViewModel(
     /** True while a Bluetooth room is open (T36: hosting, joining or pairing). */
     private var bluetoothActive = false
 
+    /** True while a Wi-Fi Direct room is open (T37: picker, hosting, joining or pairing). */
+    private var wifiP2pActive = false
+
+    /** The creator's pending Wi-Fi Direct level, held while the picker runs (T37). */
+    private var pendingWifiP2pLevel: String? = null
+
     /** The pinned host proposal, held until the pairing delivers the channel. */
     private var pendingHostSpec: ChallengeSpec? = null
 
     init {
         lanTransport?.setListener(this)
         bluetoothTransport?.setListener(this)
+        wifiP2pTransport?.setListener(this)
     }
 
     // ----------------------------------------------------------------
@@ -236,6 +272,7 @@ class DuelRoomViewModel(
                 pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
                 lanActive = true
                 bluetoothActive = false // the transports stay independent (issue #36)
+                wifiP2pActive = false // the transports stay independent (issue #37)
                 publish(DuelRoomUiState.PreparingRoom)
             }
             transport.host()
@@ -287,6 +324,7 @@ class DuelRoomViewModel(
                 releaseRoom()
                 lanActive = true
                 bluetoothActive = false // the transports stay independent (issue #36)
+                wifiP2pActive = false // the transports stay independent (issue #37)
                 publish(DuelRoomUiState.Discovering(discoveryBlocked = false))
             }
             transport.discover()
@@ -335,6 +373,7 @@ class DuelRoomViewModel(
             releaseRoom()
             lanActive = true
             bluetoothActive = false // the transports stay independent (issue #36)
+            wifiP2pActive = false // the transports stay independent (issue #37)
             publish(DuelRoomUiState.PreparingRoom)
         }
         transport.joinManual(address)
@@ -349,6 +388,11 @@ class DuelRoomViewModel(
      */
     fun confirmPairing() {
         lanTransport?.confirmPairing()
+        // T37 (issue #37): the shared VerifyingPairing panel serves
+        // the Wi-Fi Direct rooms too — the gate of the active
+        // transport is the one released (confirming an idle gate is a
+        // no-op, the transport guards it).
+        if (wifiP2pActive) confirmWifiP2pPairing()
     }
 
     /**
@@ -359,6 +403,12 @@ class DuelRoomViewModel(
      */
     fun rejectPairing() {
         lanTransport?.rejectPairing()
+        // T37 (issue #37): the Wi-Fi Direct rooms reject through their
+        // own gate and publish their own recoverable reason.
+        if (wifiP2pActive) {
+            rejectWifiP2pPairing()
+            return
+        }
         synchronized(roomLock) {
             if (!lanActive) return
             lanActive = false
@@ -394,6 +444,7 @@ class DuelRoomViewModel(
             synchronized(roomLock) {
                 releaseRoom()
                 bluetoothActive = false
+                wifiP2pActive = false // the transports stay independent (issue #37)
                 publish(DuelRoomUiState.ConnectionFailed(blocked))
             }
             return false
@@ -401,6 +452,7 @@ class DuelRoomViewModel(
         synchronized(roomLock) {
             releaseRoom()
             bluetoothActive = false
+            wifiP2pActive = false // the transports stay independent (issue #37)
             publish(
                 DuelRoomUiState.SelectingBluetoothDevice(
                     devices = list.devices,
@@ -429,6 +481,7 @@ class DuelRoomViewModel(
             pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
             bluetoothActive = true
             lanActive = false // the transports stay independent (issue #36)
+            wifiP2pActive = false // the transports stay independent (issue #37)
             publish(DuelRoomUiState.PreparingRoom)
         }
         transport.host()
@@ -450,6 +503,7 @@ class DuelRoomViewModel(
             releaseRoom()
             bluetoothActive = true
             lanActive = false // the transports stay independent (issue #36)
+            wifiP2pActive = false // the transports stay independent (issue #37)
             publish(DuelRoomUiState.BluetoothJoining(deviceName))
         }
         transport.join(deviceName)
@@ -495,6 +549,173 @@ class DuelRoomViewModel(
     /** Opens the system Bluetooth settings — the pairing explanation path. */
     fun openBluetoothSettings() {
         bluetoothTransport?.openRadioSettings()
+    }
+
+    // ----------------------------------------------------------------
+    // T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct room. Two
+    // phones pick each other through the system P2P discovery; the
+    // group forms and the **group owner** listens on the documented
+    // port while the group client dials the negotiated
+    // `groupOwnerAddress` (docs/DUELS.md). The logical room role
+    // (creator/guest) is independent of the network seat (group
+    // owner/client): the creator can be the group client. The pairing
+    // is the T33 verified pairing over the TLS channel; the session is
+    // built here, never in the transport.
+    // ----------------------------------------------------------------
+
+    /**
+     * Opens the picker of nearby phones for the **guest** path (issue
+     * #37 point 1): the system P2P discovery starts and the peers
+     * arrive through [DuelRoomUiState.SelectingWifiP2pDevice] — with
+     * [DuelRoomUiState.SelectingWifiP2pDevice.empty] when no phone is
+     * nearby yet (an empty picker is a valid state, never an error —
+     * AC-2). A missing feature, the radio off, a denied permission or
+     * the location off publish the recoverable
+     * [DuelRoomUiState.ConnectionFailed] (AC-2: never a dead end).
+     *
+     * @return true when the picker is reachable; false when no
+     *   [wifiP2pTransport] is present.
+     */
+    fun openWifiP2pDevicePicker(): Boolean {
+        val transport = wifiP2pTransport ?: return false
+        val blocked = transport.discoverPeers()
+        if (blocked != null) {
+            synchronized(roomLock) {
+                releaseRoom()
+                wifiP2pActive = false
+                publish(DuelRoomUiState.ConnectionFailed(blocked))
+            }
+            return false
+        }
+        synchronized(roomLock) {
+            releaseRoom()
+            pendingWifiP2pLevel = null // the guest path
+            wifiP2pActive = true
+            publish(
+                DuelRoomUiState.SelectingWifiP2pDevice(
+                    devices = emptyList(),
+                    empty = true,
+                ),
+            )
+        }
+        return true
+    }
+
+    /**
+     * Starts the **creator** path of a Wi-Fi Direct room (issue #37
+     * point 2): pins [levelId] as the proposal (decision D4) and
+     * opens the picker — the P2P connection is requested with the
+     * phone chosen in the picker ([joinRoomWifiP2p]); the creator can
+     * be the group owner **or** the group client (docs/DUELS.md).
+     *
+     * @return false when the level is unknown or no
+     *   [wifiP2pTransport] is present; a guard that blocks the
+     *   discovery publishes the recoverable
+     *   [DuelRoomUiState.ConnectionFailed] (AC-2) and also returns
+     *   false.
+     */
+    fun createRoomWifiP2p(levelId: String): Boolean {
+        val level = campaign.levels.firstOrNull { it.id == levelId } ?: return false
+        val transport = wifiP2pTransport ?: return false
+        val blocked = transport.discoverPeers()
+        if (blocked != null) {
+            synchronized(roomLock) {
+                releaseRoom()
+                wifiP2pActive = false
+                publish(DuelRoomUiState.ConnectionFailed(blocked))
+            }
+            return false
+        }
+        synchronized(roomLock) {
+            releaseRoom()
+            pendingWifiP2pLevel = levelId
+            wifiP2pActive = true
+            publish(
+                DuelRoomUiState.SelectingWifiP2pDevice(
+                    devices = emptyList(),
+                    empty = true,
+                ),
+            )
+        }
+        return true
+    }
+
+    /**
+     * The picker choice (issue #37 point 2): with a pinned creator
+     * level the room is **created** as the creator — the P2P
+     * connection is requested with [device] and the proposal was
+     * pinned at creation (decision D4); without it the room of
+     * [device] is **joined** as the guest. Either seat may end up as
+     * the group owner: the negotiation decides, never the lobby role
+     * (docs/DUELS.md: «The room creator and the owner of a Wi-Fi
+     * Direct group can be different people.»).
+     *
+     * @return false when no [wifiP2pTransport] is present; the state
+     *   never changes on failure.
+     */
+    fun joinRoomWifiP2p(device: WifiP2pPeer): Boolean {
+        val transport = wifiP2pTransport ?: return false
+        val levelId = pendingWifiP2pLevel
+        if (levelId != null) {
+            // The creator path: the level was pinned by
+            // [createRoomWifiP2p]; request the P2P connection with
+            // the chosen phone.
+            val level = campaign.levels.firstOrNull { it.id == levelId } ?: return false
+            synchronized(roomLock) {
+                releaseRoom()
+                pendingWifiP2pLevel = null
+                pendingHostSpec = ChallengeSpec.of(campaign, level, roundIdProvider())
+                wifiP2pActive = true
+                lanActive = false // the transports stay independent (issue #37)
+                bluetoothActive = false // the transports stay independent (issue #36)
+                publish(DuelRoomUiState.PreparingRoom)
+            }
+            transport.stopDiscovering()
+            transport.host(device)
+            return true
+        }
+        // The guest path: await the group the invited peer forms.
+        synchronized(roomLock) {
+            releaseRoom()
+            wifiP2pActive = true
+            lanActive = false // the transports stay independent (issue #37)
+            bluetoothActive = false // the transports stay independent (issue #36)
+            publish(DuelRoomUiState.WifiP2pConnecting(device.deviceName))
+        }
+        transport.stopDiscovering()
+        transport.join(device)
+        return true
+    }
+
+    /**
+     * Confirms the in-person pair (issue #37 point 2): the two phones
+     * compared the fingerprints of [DuelRoomUiState.VerifyingPairing]
+     * (the T33 verified pairing over the P2P group link). The
+     * handshake continues on the transport thread; the room publishes
+     * the channel or a recoverable error.
+     */
+    fun confirmWifiP2pPairing() {
+        wifiP2pTransport?.confirmPairing()
+    }
+
+    /**
+     * Rejects the in-person pair (issue #37, AC-2): the attempt winds
+     * down — the group the app formed or joined is removed and the
+     * sockets close — and the room publishes the recoverable
+     * [DuelRoomUiState.ConnectionFailed] — never a dead end.
+     */
+    fun rejectWifiP2pPairing() {
+        wifiP2pTransport?.rejectPairing()
+        synchronized(roomLock) {
+            if (!wifiP2pActive) return
+            wifiP2pActive = false
+            publish(DuelRoomUiState.ConnectionFailed(WifiP2pTransportReasons.PAIRING_REJECTED))
+        }
+    }
+
+    /** Opens the system Wi-Fi settings — the radio-off recovery path (AC-2). */
+    fun openWifiP2pSettings() {
+        wifiP2pTransport?.openWifiSettings()
     }
 
     // ----------------------------------------------------------------
@@ -654,6 +875,58 @@ class DuelRoomViewModel(
         failBluetoothConnection(reason)
     }
 
+    // ----------------------------------------------------------------
+    // T37 (issue #37): the Wi-Fi Direct transport callbacks. They
+    // arrive on transport threads; every room mutation runs under
+    // [roomLock] and every failure is a recoverable error (AC-2: never
+    // a dead end). The method names stay disjoint from the LAN and
+    // Bluetooth listeners' so all three interfaces coexist in this
+    // class.
+    // ----------------------------------------------------------------
+
+    override fun onWifiP2pPeers(devices: List<WifiP2pPeer>) {
+        synchronized(roomLock) {
+            if (!wifiP2pActive || pinned != null) return
+            // The peers only refresh the picker while it is open; a
+            // stale discovery never resurrects a closed room.
+            if (_uiState.value !is DuelRoomUiState.SelectingWifiP2pDevice) return
+            publish(
+                DuelRoomUiState.SelectingWifiP2pDevice(
+                    devices = devices,
+                    empty = devices.isEmpty(),
+                ),
+            )
+        }
+    }
+
+    override fun onWifiP2pPairingReady(selfFingerprint: String, peerFingerprint: String) {
+        synchronized(roomLock) {
+            if (!wifiP2pActive || pinned != null) return
+            publish(
+                DuelRoomUiState.VerifyingPairing(
+                    selfFingerprint = selfFingerprint,
+                    peerFingerprint = peerFingerprint,
+                ),
+            )
+        }
+    }
+
+    override fun onWifiP2pRoomChannel(channel: StreamDuelChannel) {
+        synchronized(roomLock) {
+            if (!wifiP2pActive || pinned != null) {
+                // The room ended while the pairing ran (exit, reject):
+                // the channel is released, never opened (AC-3).
+                channel.close()
+                return
+            }
+            adoptRoomChannel(channel)
+        }
+    }
+
+    override fun onWifiP2pFailed(reason: String) {
+        failWifiP2pConnection(reason)
+    }
+
     /**
      * Builds the session over a confirmed channel — the LAN and the
      * Bluetooth transports share this path (issue #36 point 2: one
@@ -741,13 +1014,37 @@ class DuelRoomViewModel(
     }
 
     /**
-     * Cancels every transport the room may hold (LAN and Bluetooth):
-     * idempotent, restartable and never holds a lock across a blocking
-     * call (the transport owns the cancellation).
+     * Ends a Wi-Fi Direct room before the session existed with the
+     * recoverable [DuelRoomUiState.ConnectionFailed] (issue #37 AC-2)
+     * and releases the transport: the P2P group the app formed or
+     * joined is removed and the sockets close. A Wi-Fi Direct failure
+     * never touches the LAN or Bluetooth paths (the transports stay
+     * independent).
+     */
+    private fun failWifiP2pConnection(reason: String) {
+        val shouldFail = synchronized(roomLock) {
+            if (!wifiP2pActive || pinned != null) false
+            else {
+                wifiP2pActive = false
+                true
+            }
+        }
+        if (!shouldFail) return
+        cancelTransports()
+        synchronized(roomLock) {
+            publish(DuelRoomUiState.ConnectionFailed(reason))
+        }
+    }
+
+    /**
+     * Cancels every transport the room may hold (LAN, Bluetooth and
+     * Wi-Fi Direct): idempotent, restartable and never holds a lock
+     * across a blocking call (the transport owns the cancellation).
      */
     private fun cancelTransports() {
         lanTransport?.cancel()
         bluetoothTransport?.cancel()
+        wifiP2pTransport?.cancel()
     }
 
     /**
@@ -843,12 +1140,14 @@ class DuelRoomViewModel(
      */
     fun exitRoom() {
         val hadRoom = synchronized(roomLock) {
-            session != null || channel != null || joiner != null || lanActive || bluetoothActive
+            session != null || channel != null || joiner != null ||
+                lanActive || bluetoothActive || wifiP2pActive
         }
         if (!hadRoom) return
         synchronized(roomLock) {
             lanActive = false
             bluetoothActive = false
+            wifiP2pActive = false
             releaseRoom()
         }
         cancelTransports()
@@ -868,6 +1167,7 @@ class DuelRoomViewModel(
         synchronized(roomLock) {
             lanActive = false
             bluetoothActive = false
+            wifiP2pActive = false
             releaseRoom()
             pinned = null
         }
@@ -1395,6 +1695,7 @@ class DuelRoomViewModel(
         pendingAccept = null
         activeSpec = null
         pendingHostSpec = null
+        pendingWifiP2pLevel = null
         isHost = false
         started = false
         countdownActive = false
@@ -1425,6 +1726,8 @@ class DuelRoomViewModel(
         private val recoveryClock: DuelClock? = null,
         /** T36 (issue #36): the Bluetooth transport; `null` keeps the LAN-only behaviour. */
         private val bluetoothTransport: BluetoothTransport? = null,
+        /** T37 (issue #37): the Wi-Fi Direct transport; `null` keeps the LAN/Bluetooth behaviour. */
+        private val wifiP2pTransport: WifiP2pTransport? = null,
     ) : ViewModelProvider.Factory {
 
         @Suppress("UNCHECKED_CAST")
@@ -1439,6 +1742,7 @@ class DuelRoomViewModel(
                 lanTransport = lanTransport,
                 recoveryClock = recoveryClock,
                 bluetoothTransport = bluetoothTransport,
+                wifiP2pTransport = wifiP2pTransport,
             ) as T
         }
     }

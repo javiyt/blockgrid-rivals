@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dev.javiyt.blockgridrivals.app.duel.bluetooth.BluetoothPermissionRequest
+import dev.javiyt.blockgridrivals.app.duel.wifip2p.WifiP2pPermissionRequest
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomScreen
 import dev.javiyt.blockgridrivals.app.duel.DuelRoomViewModel
 import dev.javiyt.blockgridrivals.engine.GameMode
@@ -186,6 +187,14 @@ fun AppRoot(
      * compiling.
      */
     bluetoothPermissionRequest: BluetoothPermissionRequest? = null,
+    /**
+     * The Wi-Fi Direct discovery-permission gate of T37 (issue #37
+     * point 1): production injects the Activity launcher (NEARBY_WIFI_DEVICES
+     * on API ≥ 33, ACCESS_FINE_LOCATION below, prompted when the user
+     * selects the Wi-Fi Direct duel mode); optional with a default so
+     * the instrumented tests keep compiling.
+     */
+    wifiP2pPermissionRequest: WifiP2pPermissionRequest? = null,
     modifier: Modifier = Modifier,
 ) {
     var route by rememberSaveable(stateSaver = AppRouteSaver) {
@@ -375,6 +384,7 @@ fun AppRoot(
                     route = AppRoute.Home
                 },
                 bluetoothPermissionRequest = bluetoothPermissionRequest,
+                wifiP2pPermissionRequest = wifiP2pPermissionRequest,
                 modifier = modifier,
             )
         }
