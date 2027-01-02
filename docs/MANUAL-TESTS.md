@@ -203,6 +203,47 @@ The T34 duel (issue #34) builds on the T33 LAN room: the same two physical phone
 
 **Pending physical cases**: AC-1 (two phones L01 ends 14–16 pointing to the same participant even though the one with 14 finishes first), AC-2 (simultaneous actions and an invalid release on real hardware) and AC-3 (role swap with both scores recorded and the T18 data untouched). Until a two-phone run is executed these claims stay *pending manual verification* — the emulator suite cannot prove the WiFi path end to end.
 
+## Journey: two phones over Wi-Fi Direct without a router (manual, T37)
+
+The Wi-Fi Direct duel (issue #37) needs **two physical phones**: the P2P group formation, the group-owner negotiation and the in-person fingerprint comparison are physical steps, and the emulator's Wi-Fi stack does not reproduce a real P2P group. Internet and a router are **not** required — that is the point of the task. The automated coverage stops one layer below: `DuelWifiP2pJourneyTest` (instrumented) pins the transport selector, the nearby-phone picker, the connecting state, the shared fingerprint panel and the recoverable reasons; the JVM suites (`WifiP2pTransportTest`, `DuelRoomViewModelWifiP2pTest`) pin the seam contracts — the group-info negotiation, the documented port, the real TLS pairing and the idempotent cancel.
+
+**Prerequisites**: two physical Android phones with `FEATURE_WIFI_DIRECT` (minSdk 26; API ≥ 33 uses `NEARBY_WIFI_DEVICES`, below API 33 `ACCESS_FINE_LOCATION`); the debug APK installed on both (`./gradlew :app:assembleDebug` then `adb install`); airplane mode **off** is not needed — just confirm neither phone is tied to a router SSID for this journey.
+
+1. **Select the Wi-Fi Direct mode on both phones**: open the app → Duel → tap the **Wi-Fi Direct** transport selector. The discovery-permission prompt appears **now** (never before): grant it (API ≥ 33: *Nearby devices*; below: *Location*).
+2. **Phone A creates the room**: select L01 → *Create room*. The picker opens — choose **phone B**. Phone A requests the P2P connection with the chosen phone (the level was pinned at creation).
+3. **Phone B joins**: *Join room* → the picker lists nearby phones → choose **phone A**. B awaits the group A forms (the connecting panel names the chosen phone).
+4. **Compare the fingerprints in person**: both phones show the shared verifying-pairing panel with the two full SHA-256 fingerprints (the T33 panel). If they match, *Confirm* on both phones; if not, *Reject* — both must show a recoverable error, never a dead end.
+5. **Play**: the countdown runs, both phones reach Ready and the L01 proposal crosses the P2P group link (TCP over the negotiated group — the group owner listens on the documented port, the group client dials the negotiated `groupOwnerAddress`).
+6. **Record the group-owner split (AC-1)**: on each phone run `adb shell dumpsys wifip2p` while the room is open and record who is the group owner. The creator and the group owner **can be different people** — the negotiation decides, never the lobby role. When the two phones allow it, record both combinations (creator = owner and creator ≠ owner).
+7. **Close the room**: either phone cancels — the group the app formed or joined is withdrawn and both rooms wind down recoverably.
+
+**Recovery cases (AC-2)** — each one must end in a recoverable error with a reason and a way out («Try again» / Home):
+
+- Turn the Wi-Fi off on either phone before selecting the mode: the radio-off failure must offer the **system Wi-Fi settings** (the app never toggles the radio itself).
+- Deny the discovery-permission prompt: the picker must not open and the room must stay out of a dead end.
+- Reject the pairing on either phone: the other side winds down too (recoverable, never a hang).
+- Walk one phone out of P2P range mid-pairing: the bounded waits (group formation, connect, pairing) must fail recoverably — never a hang.
+
+**AC-2 — the incompatible device and the unrelated group**:
+
+- A phone **without** `FEATURE_WIFI_DIRECT` (or with the discovery blocked) must still reach the lobby and every other transport (LAN, Bluetooth, simulated): selecting Wi-Fi Direct is a mode, never a gate — the other options stay offered and the app never closes.
+- With a **third-party P2P group** alive (another app holding a group, or a persisted group from a previous session), cancel the duel room and check `adb shell dumpsys wifip2p`: the unrelated group must **survive** — the app withdraws only the group it formed or joined.
+
+**AC-3 — exit, rotation and disconnection**:
+
+- Exit the room mid-flow (picker or connecting) and create/join **another** room: the second attempt must work (the cancel is idempotent and restartable).
+- **Rotate** the phone while the picker or the connecting panel is open: no duplicated peer callbacks (one room, one receiver set) and the flow continues or winds down — never a stuck state.
+- Drop the P2P link mid-room (walk away or toggle Wi-Fi on one phone): the T35 recovery must take over (heartbeat silence, recovery window) — the room follows docs/DUELS.md, never a silent hang.
+
+**Diagnosis when the picker finds nothing**:
+
+1. Confirm both phones support Wi-Fi Direct: `adb shell pm list features | grep wifi.direct`.
+2. Check the group state: `adb shell dumpsys wifip2p` (groups, owner address, connection state).
+3. Check the permission grant: `adb shell dumpsys package dev.javiyt.blockgridrivals | grep -iE "nearby|location"`.
+4. Record every step, the firmware, the phone models and the outcome in the issue.
+
+**Pending physical cases (AC-1/AC-2/AC-3)**: two compatible phones completing the L01 challenge **without a router and without internet**, with the creator≠group-owner split recorded (or the simulated split of the JVM suite pointed out); the incompatible-device and unrelated-group cases; and the exit/rotation/disconnection cases. Until a two-phone run is executed these claims stay *pending manual verification* — the emulator cannot prove the P2P path end to end.
+
 ## Journey: inert empty tray slots (manual, T49)
 
 **Why manual**: the instrumented `EmptyTraySlotTest` pins the behaviour with an injected tray and the seed-0 session, but the TalkBack announcement and the batch continuity on a real device need a human pass (the sheet allows the screen-reader pass to be recorded **or pending**).
@@ -229,5 +270,6 @@ The T34 duel (issue #34) builds on the T33 LAN room: the same two physical phone
 | Process death in the background | **this manual journey** |
 | Two phones over the router's WiFi (T33, AC-1) | **the T33 manual journey above** (pending two physical phones); UI states in `DuelLanJourneyTest`, sockets/pairing/TLS in the JVM `duel.lan` suite |
 | Simultaneous duel and confirmed score (T34) | **the T34 manual journey above** (pending two physical phones); drag vs remote events, own-board priority and provisional vs confirmed in `DuelPlayJourneyTest` (automated); convergence, dedup and T18 isolation in the JVM suites |
+| Two phones over Wi-Fi Direct without a router (T37, AC-1/AC-2/AC-3) | **the T37 manual journey above** (pending two physical phones); UI states in `DuelWifiP2pJourneyTest` (instrumented), group negotiation/port/TLS pairing/idempotent cancel in the JVM `duel.wifip2p` suite |
 | Update over previous beta (data preservation) | **this manual journey** (T28) |
 | Inert empty tray slots (T49, screen-reader pass) | **the T49 manual journey above** (TalkBack pass recorded or pending); behaviour and semantics in `EmptyTraySlotTest` (automated) |

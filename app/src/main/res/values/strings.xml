@@ -313,6 +313,14 @@
     <string name="duel_bt_confirm_pairing">These are the phones</string>
     <string name="duel_bt_reject_pairing">Wrong phones</string>
     <string name="duel_bt_open_settings">Open Bluetooth settings</string>
+    <!-- T37 (docs/tasks/T37.md, issue #37): the Wi-Fi Direct duel. -->
+    <string name="duel_transport_wifi_p2p">Wi-Fi Direct</string>
+    <string name="duel_p2p_select_device">Choose a nearby phone</string>
+    <string name="duel_p2p_select_device_explanation">Phones with Wi-Fi Direct discovery on appear here. No router needed.</string>
+    <string name="duel_p2p_no_devices">No nearby phones found yet. Keep the two phones close with discovery on, then try again.</string>
+    <string name="duel_p2p_connecting">Connecting to %1$s</string>
+    <string name="duel_p2p_connecting_explanation">Forming the Wi-Fi Direct group and opening the duel link.</string>
+    <string name="duel_p2p_open_settings">Open Wi-Fi settings</string>
     <!-- T34 (docs/tasks/T34.md, issue #34): the simultaneous round and
          the result. Every score text is derived from the verified
          mirrors (docs/DUELS.md: «without trusting sent points»); the

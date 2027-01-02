@@ -16,7 +16,17 @@
      is optional: devices without the radio degrade to the recoverable
      `radio-off` error, never a crash (issue #36 AC-2). No scanning,
      no BLE and no silent pairing are declared (out-of-scope clause);
-     no persistent identifier is stored (issue #36 point 3). -->
+     no persistent identifier is stored (issue #36 point 3).
+     T37 (docs/tasks/T37.md, issue #37): the duel over Wi-Fi Direct
+     adds the scoped permission set of docs/DUELS.md —
+     NEARBY_WIFI_DEVICES (runtime permission from API 33, requested
+     only when the user selects the Wi-Fi Direct duel mode) and
+     ACCESS_FINE_LOCATION declared **up to API 32**
+     (`maxSdkVersion="32"`), where the P2P discovery needs it. The
+     hardware feature is optional: devices without Wi-Fi Direct keep
+     every other mode and degrade to the recoverable errors of AC-2,
+     never a crash. No router, no external service and no telemetry
+     (AGENTS.md); no persistent identifier is stored. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -32,11 +42,29 @@
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
+    <!-- T37 (issue #37 point 1): runtime permission from API 33. -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <!-- T37 (issue #37 point 1): legacy location permission up to
+         API 32 (docs/DUELS.md: the P2P discovery needs it below API
+         33; from API 33 NEARBY_WIFI_DEVICES replaces it). Lint
+         requires the coarse pair of the fine location permission. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="32" />
 
     <!-- T36 (issue #36 point 1): classic Bluetooth is optional —
          devices without the radio keep every other mode. -->
     <uses-feature
         android:name="android.hardware.bluetooth"
+        android:required="false" />
+
+    <!-- T37 (issue #37 point 1): Wi-Fi Direct is optional — devices
+         without it keep every other mode. -->
+    <uses-feature
+        android:name="android.hardware.wifi.direct"
         android:required="false" />
 
     <application
